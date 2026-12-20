@@ -1,0 +1,5 @@
+jieba==0.42.1
+pypinyin==0.55.0
+hanja==0.15.1
+opencc-python-reimplemented==0.1.7
+markdown

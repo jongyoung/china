@@ -1,0 +1,82 @@
+"""한국어 풀이: `claude -p` 로 만들고 user.db 에 저장 (한 번 만든 것은 다시 부르지 않는다).
+
+단독 실행 = 자주 나오는 것부터 미리 채우기:  ./study.sh fill --words 2000 --chars 1000
+"""
+import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, time
+
+MODEL = os.environ.get("ZH_STUDY_MODEL", "sonnet")
+
+WORD = """한국인(중국어 HSK 2급, 한자에 관심 많은 성인)을 위한 중국어 단어 풀이를 써라. 각 항목은 단어와 드라마 자막 예문이다.
+- ko: 뜻. 짧은 한국어 1~3개를 쉼표로 (예문에서의 뜻을 먼저).
+- note: 한 줄(60자 이내). 자주 붙는 말, 어감, 또는 같은 한자의 한국어 단어와 뜻이 다른 점. 쓸 말이 없으면 "".
+- 자막 오류나 토막이라 단어가 아니면 ko 를 "" 로.
+출력은 JSON 하나만: {"items":[{"w":"","ko":"","note":""}]}
+
+"""
+CHAR = """한국인(중국어 HSK 2급, 한자에 관심 많은 성인)을 위한 한자 풀이를 써라. 각 항목: 간체자, 한국에서 쓰는 정자(번체), 훈음(사전에서 온 것, 비어 있을 수 있음), 드라마에서 자주 나온 단어.
+- hun: 대표 훈음 한 개 (예: "이을 접"). 주어진 훈음이 있으면 그중에서 고르고, 비어 있으면 옥편의 훈음을 써라. 모르면 "".
+- ko: 2~3문장. 본래 뜻과 글자의 짜임(확실한 것만. 설이 갈리면 쓰지 마라) → 현대 중국어에서 주로 어떤 뜻·역할로 쓰이는지. 한국어 쓰임과 다르면 그 차이.
+- kw: 이 글자가 들어간, 한국어에서 실제로 흔히 쓰는 한자어 4~6개. [정자 한자, 한글, 짧은 뜻]. 그 글자가 안 들어간 단어나 확실하지 않은 단어는 쓰지 마라. 없으면 [].
+출력은 JSON 하나만: {"items":[{"c":"","hun":"","ko":"","kw":[["","",""]]}]}
+
+"""
+
+
+def ask(prompt, model=MODEL, timeout=600):
+    r = subprocess.run(["claude", "-p", "--model", model, "--output-format", "text"], input=prompt,
+                       capture_output=True, text=True, timeout=timeout, cwd=os.path.expanduser("~"))
+    m = re.search(r"\{.*\}", r.stdout, re.S)
+    if not m:
+        raise RuntimeError((r.stdout or r.stderr)[:300] or "claude 응답 없음")
+    return json.loads(m.group(0))["items"]
+
+
+def make(store, kind, keys):
+    """keys 의 풀이를 만들어 저장하고 {key: dict} 로 돌려준다."""
+    items = [store.ai_input(kind, k) for k in keys]
+    got = {}
+    for it in ask((WORD if kind == "word" else CHAR) + json.dumps(items, ensure_ascii=False)):
+        k = str(it.get("w" if kind == "word" else "c", ""))
+        if k not in keys:
+            continue
+        if kind == "char":
+            it["kw"] = [x for x in it.get("kw") or [] if len(x) == 3 and store.valid_kw(k, x[0], x[1])]
+            it["hun"] = str(it.get("hun", ""))
+        got[k] = {x: it.get(x, "") for x in (("ko", "note") if kind == "word" else ("hun", "ko", "kw"))}
+        store.save_ai(kind, k, got[k], MODEL)
+    return got
+
+
+def fill(store, words, chars, jobs):
+    plan = [("char", k, 20) for k in [store.top_chars(chars)]] + [("word", k, 60) for k in [store.top_words(words)]]
+    for kind, keys, size in plan:
+        have = store.ai_keys(kind)
+        todo = [k for k in keys if k not in have]
+        chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
+        print(f"{kind}: {len(keys)}개 중 {len(todo)}개 만들기 ({len(chunks)}묶음)", flush=True)
+
+        def run(ch):
+            for t in range(2):
+                try:
+                    return len(make(store, kind, ch))
+                except Exception as e:
+                    err = e; time.sleep(5)
+            print("  실패:", str(err)[:200], file=sys.stderr, flush=True)
+            return 0
+        t0, n = time.time(), 0
+        with cf.ThreadPoolExecutor(jobs) as ex:
+            for i, k in enumerate(ex.map(run, chunks), 1):
+                n += k
+                print(f"  {i}/{len(chunks)} · {n}개 · {time.time()-t0:.0f}초", flush=True)
+
+
+if __name__ == "__main__":
+    import store as S
+    a = argparse.ArgumentParser()
+    a.add_argument("--words", type=int, default=2000)
+    a.add_argument("--chars", type=int, default=1000)
+    a.add_argument("--jobs", type=int, default=4)
+    a = a.parse_args()
+    s = S.Store()
+    s.refresh()
+    fill(s, a.words, a.chars, a.jobs)

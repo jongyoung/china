@@ -1,0 +1,353 @@
+"""중국어 드라마 학습 화면. 표준 라이브러리 http.server + SQLite, 화면은 여기서 만들어 보낸다.
+
+실행: ./study.sh              (http://127.0.0.1:8777, PORT·HOST 로 바꿈)
+"""
+import html, json, os, re, threading, time, traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import ai, store as S
+from corpus import HZ, subs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOST, PORT = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8777"))
+PAGE, LINES = 60, 150
+VOCAB = "어휘_문장구조.md"
+e = html.escape
+store = None
+ai_lock = threading.Lock()
+
+
+def name(path):
+    return path.replace("_", " ").replace("/", " · ")
+
+
+def page(title, body, cls="", here=""):
+    nav = "".join(f'<a href="{u}"{" class=on" if u == here else ""}>{t}</a>' for u, t in
+                  (("/", "작품"), ("/words", "모르는 단어"), ("/known", "아는 단어"), ("/history", "찾아본 글자")))
+    ver = int(max(os.stat(os.path.join(HERE, "static", f)).st_mtime for f in ("app.js", "app.css")))
+    return f"""<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{e(title)}</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/app.css?{ver}"></head>
+<body class="{cls}"><header><nav>{nav}</nav>
+<form action="/search"><input name="q" type="search" placeholder="중국어·한국어 찾기" aria-label="찾기"></form>
+<div class="fs"><button data-fs="-2" aria-label="글자 작게">가−</button><button data-fs="2" aria-label="글자 크게">가+</button></div></header>
+<main>{body}</main><aside id="card" hidden aria-label="글자 설명"></aside><script src="/static/app.js?{ver}"></script></body></html>"""
+
+
+def tok(text, toks=None):
+    """중국어 문장을 단어 span 으로. 글자 단위로 나누는 것은 화면(app.js)이 한다."""
+    import jieba
+    return "".join(f'<span data-w="{e(w)}">{e(w)}</span>' if re.search(HZ, w) else e(w)
+                   for w in (toks.split("\t") if toks is not None else jieba.cut(text)))
+
+
+def zh(text, toks=None):
+    return f'<span class="zh" lang="zh-CN">{tok(text, toks)}</span>'
+
+
+def line(r, title=False):
+    t = subs.s2ts(r["start"])[:8]
+    label = (e(name(r["path"])) + " · " if title else "") + t
+    return (f'<li id="n{r["n"]}" data-work="{r["work"]}" data-n="{r["n"]}">{zh(r["zh"], r["toks"])} '
+            f'<a class="t" href="/w/{r["work"]}?tab=script&amp;n={r["n"]}#n{r["n"]}">{label}</a>'
+            f'<div class="py">{e(r["py"])}</div><div class="ko">{e(r["ko"])}</div></li>')
+
+
+def word_table(words, work=None):
+    known = store.known()
+    out = []
+    for w in words:
+        b = store.brief(w, known)
+        ex = store.example(w, work)
+        sample = ""
+        if ex:
+            x = ex[0]
+            sample = f'<div data-work="{x["work"]}" data-n="{x["n"]}">{zh(x["zh"], x["toks"])}</div><div class="ko">{e(x["ko"])}</div>'
+        here = f'<td class="num">{store.here(w, work):,}</td>' if work else ""
+        kr = '<span class="kr" title="한국어에서도 쓰는 한자어">韓</span>' if b["kr"] and len(w) > 1 else ""
+        out.append(f'<tr data-word="{e(w)}"{" class=known" if b["known"] else ""}><td>{zh(w, w)}<div class="py">{e(b["py"])}</div></td>'
+                   f'<td>{e(b["sino"])}{kr}<div class="sub">{e(b["trad"]) if b["trad"] != w else ""}</div></td>'
+                   f'<td{" class=en" if b["src"] == "영어 사전" else ""}>{e(b["ko"])}</td>{here}'
+                   f'<td class="num">{b["n"]:,}<div class="sub">{b["works"]}편</div></td><td class="ex">{sample}</td></tr>')
+    h = "<th>이 편</th>" if work else ""
+    return (f'<div class="tw"><table class="words"><thead><tr><th>단어</th><th>한자음</th><th>뜻</th>{h}<th>전체 횟수</th><th>예문</th></tr></thead>'
+            f'<tbody>{"".join(out)}</tbody></table></div>')
+
+
+def pager(total, off, size, **kw):
+    if total <= size:
+        return ""
+
+    def link(o, t):
+        return f'<a href="?{e(urlencode(dict(kw, off=o)))}">{t}</a>'
+    return (f'<p class="pager">{link(max(0, off - size), "← 앞") if off else ""} {off + 1:,}–{min(total, off + size):,} / {total:,} '
+            f'{link(off + size, "다음 →") if off + size < total else ""}</p>')
+
+
+def seed_box():
+    if len(store.known()) >= 100:
+        return ""
+    return ('<p class="box">아직 아는 단어가 적습니다. HSK 1~2급 단어를 한 번에 아는 것으로 표시하면 목록이 훨씬 짧아집니다. '
+            '<button data-seed>HSK 1~2급 넣기</button></p>')
+
+
+# ---------- 화면 ----------
+def home(q):
+    store.refresh()
+    ws = store.works()
+    rows = "".join(
+        f'<tr><td><a href="/w/{w["id"]}">{e(name(w["path"]))}</a><div class="sub">{e(w["title"])}</div></td>'
+        f'<td class="num">{w["nlines"]:,}</td><td class="num">{w["cover"]:.0%}<div class="bar"><i style="width:{w["cover"]:.0%}"></i></div></td>'
+        f'<td class="num"><label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label></td></tr>' for w in ws)
+    return page("중국어 드라마 공부", f'<h1>작품 {len(ws)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. '
+                f'<b>아는 비율</b>은 그 작품 대사에서 아는 단어가 차지하는 몫입니다. 높을수록 보기 쉽습니다.</p>{seed_box()}'
+                f'<div class="tw"><table><thead><tr><th>작품</th><th>대사 줄</th><th>아는 비율</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>', here="/")
+
+
+def notes_body(w, fname):
+    t = open(os.path.join(S.ROOT, w["path"], fname), encoding="utf-8").read()
+    if fname.endswith(".md"):
+        t = subs.notes_html(t.replace("<br>", " "), w["title"])
+    b = re.search(r"<main>(.*)</main>", t, re.S)[1]
+    b = re.sub(r'<span class="zh" lang="zh-CN">([^<]+)</span>', lambda m: zh(html.unescape(m[1])), b)
+    starts = {}
+    for r in store.q("select n,start from x.lines where work=?", w["id"]):
+        starts.setdefault(int(r["start"]), r["n"])
+
+    def tc(m):
+        n = starts.get(int(subs.ts2s(m[0])))
+        return m[0] if n is None else f'<a data-tc="{n}" href="/w/{w["id"]}?tab=script&amp;n={n}#n{n}">{m[0]}</a>'
+    parts = re.split(r"(<[^>]+>)", b)
+    for k in range(0, len(parts), 2):
+        parts[k] = re.sub(r"\b\d\d:\d\d:\d\d\b", tc, parts[k])
+    return f'<div class="notes" data-work="{w["id"]}">{"".join(parts)}</div>'
+
+
+def work(q, i):
+    store.refresh()
+    w = store.work(i)
+    if not w:
+        return None
+    exists = lambda f: os.path.exists(os.path.join(S.ROOT, w["path"], f))
+    has = {"notes": next((f for f in ("study_notes.html", "study_notes.md") if exists(f)), ""), "vocab": VOCAB if exists(VOCAB) else ""}
+    tabs = [(t, n) for t, n in (("notes", "학습 노트"), ("vocab", "어휘·문장구조"), ("new", "모르는 단어"), ("script", "대본")) if has.get(t, True)]
+    tab = q.get("tab") if q.get("tab") in dict(tabs) else tabs[0][0]
+    off = num(q, "off")
+    if tab in has:
+        body = '<p class="tools" id="hidebar"></p>' + notes_body(w, has[tab])
+    elif tab == "new":
+        ws, total = store.new_words(i, PAGE, off)
+        body = (f"<p>이 편에 나오는 모르는 단어 <b>{total:,}개</b>, 전체 자막에서 자주 쓰이는 순입니다. 위에서부터 익히면 다른 편에도 바로 도움이 됩니다.</p>"
+                + seed_box() + word_table(ws, i) + pager(total, off, PAGE, tab="new"))
+    else:
+        if "n" in q:
+            off = num(q, "n") // LINES * LINES
+        rows = store.q("select l.*, ? path from x.lines l where work=? and n>=? and n<? order by n", w["path"], i, off, off + LINES)
+        pg = pager(w["nlines"], off, LINES, tab="script")
+        body = f'{pg}<ol class="script">{"".join(line(r) for r in rows)}</ol>{pg}'
+    bar = "".join(f'<a href="?tab={t}"{" class=on" if t == tab else ""}>{n}</a>' for t, n in tabs)
+    yt = f' · <a href="{e(w["url"])}" rel="noreferrer" target="_blank">영상</a>' if w["url"].startswith("http") else ""
+    return page(name(w["path"]), f'<p class="crumb"><span id="work">{e(name(w["path"]))}</span>{yt}</p><div class="tabs">{bar}</div>{body}')
+
+
+def words(q):
+    off = num(q, "off")
+    ws, total = store.new_words(None, PAGE, off)
+    return page("모르는 단어", f"<h1>모르는 단어</h1><p>전체 자막에서 자주 나오는 순 {total:,}개. 아는 것을 표시하면 모든 편에서 빠집니다.</p>"
+                + seed_box() + word_table(ws) + pager(total, off, PAGE), here="/words")
+
+
+def known(q):
+    off = num(q, "off")
+    total = len(store.known())
+    ws = [r["w"] for r in store.q("select w from known order by ts desc, rowid desc limit ? offset ?", PAGE, off)]
+    return page("아는 단어", f"<h1>아는 단어 {total:,}개</h1><p>최근 표시한 순. 잘못 표시했으면 ‘✓ 아는 단어’를 다시 눌러 되돌립니다.</p>"
+                + seed_box() + (word_table(ws) if ws else "") + pager(total, off, PAGE), cls="showknown", here="/known")
+
+
+def history(q):
+    rows = store.q("select k,count(*) c,max(ts) t from seen where kind='char' group by k order by c desc,t desc limit 300")
+    li = "".join(f'<tr><td>{zh(r["k"], r["k"])}</td><td>{e(store.hun_line(r["k"]))}</td>'
+                 f'<td class="num">{r["c"]}번</td><td class="num">{time.strftime("%Y-%m-%d", time.localtime(r["t"]))}</td></tr>' for r in rows)
+    table = f'<div class="tw"><table><thead><tr><th>글자</th><th>훈음</th><th>찾은 횟수</th><th>마지막</th></tr></thead><tbody>{li}</tbody></table></div>'
+    return page("찾아본 글자", '<h1>찾아본 글자</h1><p>여러 번 찾은 글자가 위에 있습니다. 자꾸 잊는 글자이니 여기부터 복습하면 좋습니다.</p>'
+                + (table if li else "<p>아직 없습니다. 문장에서 글자를 눌러 보세요.</p>"), here="/history")
+
+
+def search(q):
+    s, off = q.get("q", "").strip(), num(q, "off")
+    rows, total = [], 0
+    if s:
+        like = "%" + re.sub(r"([%_\\])", r"\\\1", s) + "%"
+        cond = "from x.lines l join x.works k on k.id=l.work where zh like ? escape '\\' or ko like ? escape '\\'"
+        total = store.one("select count(*) " + cond, like, like)
+        rows = store.q("select l.*,k.path " + cond + " order by l.work,l.n limit 50 offset ?", like, like, off)
+    return page(f"찾기 {s}", f'<h1>“{e(s)}” {total:,}줄</h1><ol class="script">{"".join(line(r, True) for r in rows)}</ol>' + pager(total, off, 50, q=s))
+
+
+def num(q, k):
+    v = q.get(k, "")
+    return int(v) if re.fullmatch(r"[0-9]{1,9}", v) else 0
+
+
+# ---------- API ----------
+def ctx(q):
+    return (num(q, "work") or None, num(q, "n") if "n" in q else None)
+
+
+def api_char(q):
+    c = q.get("c", "")
+    if not re.fullmatch(HZ, c):
+        raise ValueError("한자 한 글자가 아닙니다")
+    work, n = ctx(q)
+    i = num(q, "i") if "i" in q else None
+    if work in store.text and n is not None and i is None:   # 노트의 타임코드는 초 단위라 근처 줄에서 찾는다
+        rows = store.text[work].split("\n")
+        near = sorted(range(max(0, n - 3), min(len(rows), n + 8)), key=lambda m: abs(m - n))
+        n = next((m for m in near if c in rows[m]), None)
+        i = rows[n].index(c) if n is not None else None
+    d = store.char(c)
+    d["nth"] = store.nth(c, work, n, i)
+    d["seen"] = store.touch("char", c, work, n)
+    return d
+
+
+def api_word(q):
+    w = q.get("w", "")
+    if not re.search(HZ, w) or len(w) > 30:
+        raise ValueError("단어가 아닙니다")
+    d = store.word(w, *ctx(q))
+    for x in d["examples"]:
+        x["name"], x["t"] = name(x["path"]), subs.s2ts(x["start"])[:8]
+    return d
+
+
+def post_counts(b):
+    k = store.known()
+    return {w: store.brief(w, k) for w in b["words"][:400] if isinstance(w, str) and re.search(HZ, w)}
+
+
+def post_known(b):
+    w = str(b["w"])
+    if not re.search(HZ, w) or len(w) > 30:
+        raise ValueError("단어가 아닙니다")
+    if b["on"]:
+        store.run("insert or ignore into known values(?,?,?)", w, time.time(), str(b.get("work") or ""))
+    else:
+        store.run("delete from known where w=?", w)
+    return {"known": len(store.known())}
+
+
+def post_watched(b):
+    if b["on"]:
+        store.run("insert or ignore into watched values(?,?)", str(b["path"]), time.time())
+    else:
+        store.run("delete from watched where work=?", str(b["path"]))
+    return {}
+
+
+def post_seed(b):
+    for l in open(os.path.join(HERE, "..", "data", "hsk12.txt"), encoding="utf-8"):
+        if l.strip() and not l.startswith("#"):
+            store.run("insert or ignore into known values(?,0,'hsk12')", l.strip())
+    return {"known": len(store.known())}
+
+
+def post_explain(b):
+    kind, k = b["kind"], str(b["k"])
+    if kind not in ("char", "word") or not re.search(HZ, k) or len(k) > 30:
+        raise ValueError("잘못된 요청")
+    with ai_lock:
+        got = store.ai_get(kind, k) or ai.make(store, kind, [k]).get(k)
+    if not got:
+        raise RuntimeError("풀이를 받지 못했습니다")
+    return got
+
+
+PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search}
+GETS = {"/api/char": api_char, "/api/word": api_word}
+POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain}
+STATIC = {"/static/app.js": "text/javascript", "/static/app.css": "text/css"}
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def out(self, code, body, ctype="text/html"):
+        b = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "max-age=31536000" if ctype in STATIC.values() else "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(b)
+
+    def js(self, code, obj):
+        self.out(code, json.dumps(obj, ensure_ascii=False), "application/json")
+
+    def guard(self, fn):
+        # 다른 웹사이트가 이 주소를 부르지 못하게 (DNS rebinding)
+        if HOST == "127.0.0.1" and self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):
+            return self.out(403, "forbidden")
+        try:
+            fn()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except (ValueError, KeyError, TypeError) as x:
+            traceback.print_exc()
+            self.js(400, {"error": str(x)})
+        except Exception as x:
+            traceback.print_exc()
+            self.js(500, {"error": str(x)[:300]})
+
+    def do_GET(self):
+        u = urlsplit(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+
+        def go():
+            m = re.fullmatch(r"/w/([0-9]{1,9})", u.path)
+            if u.path in PAGES:
+                self.out(200, PAGES[u.path](q))
+            elif m:
+                b = work(q, int(m[1]))
+                self.out(200 if b else 404, b or page("없음", "<h1>없는 작품입니다</h1>"))
+            elif u.path in GETS:
+                self.js(200, GETS[u.path](q))
+            elif u.path in STATIC:
+                self.out(200, open(HERE + u.path, "rb").read(), STATIC[u.path])
+            else:
+                self.out(404, page("없음", "<h1>없는 화면입니다</h1>"))
+        self.guard(go)
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))
+
+        def go():
+            # JSON 만 받는다: 다른 사이트의 form 전송은 이 헤더를 붙일 수 없다
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json" or self.path not in POSTS:
+                return self.js(400, {"error": "잘못된 요청"})
+            self.js(200, POSTS[self.path](json.loads(raw)))
+        self.guard(go)
+
+    def log_message(self, *a):
+        pass
+
+
+def main():
+    global store
+    store = S.Store()
+    store.refresh()
+    srv = ThreadingHTTPServer((HOST, PORT), H)
+    srv.daemon_threads = True
+    print(f"http://{HOST}:{PORT}  (끝내기 Ctrl+C)", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

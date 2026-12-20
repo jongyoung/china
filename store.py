@@ -1,0 +1,325 @@
+"""데이터 접근. dict.db·index.db 는 언제든 다시 만들 수 있고, user.db(아는 단어·조회 기록·AI 풀이)만 원본이다."""
+import collections, datetime, glob, json, os, re, sqlite3, threading, time
+
+import corpus, dicts
+from corpus import HZ, subs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.environ.get("ZH_ROOT") or os.path.join(HERE, ".."))   # 자막 작품들이 있는 곳
+DATA = os.path.abspath(os.environ.get("ZH_DATA") or os.path.join(HERE, "data"))
+USER = """
+create table if not exists known(w text primary key, ts real, work text);
+create table if not exists seen(kind text, k text, ts real, work text, n int);
+create index if not exists seen_k on seen(kind,k);
+create table if not exists watched(work text primary key, ts real);
+create table if not exists ai(kind text, k text, body text, model text, ts real, primary key(kind,k));
+"""
+# 부수 변형 → 훈음을 찾을 본글자
+RAD = dict(zip("扌氵亻忄讠饣钅纟艹辶犭礻衤刂灬攵爫罒冫丬⺮疒宀冖彳彡勹囗廴夂卩亠厂广阝⺼",
+               "手水人心言食金糸艸辵犬示衣刀火攴爪网冰爿竹疒宀冖彳彡勹囗廴夂卩亠厂广阜肉"))
+
+
+class Store:
+    def __init__(self):
+        os.makedirs(DATA, exist_ok=True)
+        self.dictp, self.idxp, self.userp = (os.path.join(DATA, x) for x in ("dict.db", "index.db", "user.db"))
+        self.loc, self.lock = threading.local(), threading.Lock()
+        if not os.path.exists(self.dictp):
+            dicts.build(self.dictp, os.path.join(DATA, "src"))
+        db = sqlite3.connect(self.userp)
+        db.executescript(USER); db.close()
+        self.backup()
+        self.text = {}
+
+    def backup(self):
+        """하루 한 벌, 최근 14벌."""
+        d = os.path.join(DATA, "backup")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, f"user-{datetime.date.today()}.db")
+        if not os.path.exists(p):
+            a, b = sqlite3.connect(self.userp), sqlite3.connect(p)
+            a.backup(b); a.close(); b.close()
+        for old in sorted(glob.glob(os.path.join(d, "user-*.db")))[:-14]:
+            os.remove(old)
+
+    @property
+    def db(self):
+        c = getattr(self.loc, "db", None)
+        if c is None:
+            c = self.loc.db = sqlite3.connect(self.userp, timeout=30)
+            c.execute("pragma journal_mode=wal")
+            c.execute("attach ? as d", (self.dictp,))
+            c.execute("attach ? as x", (self.idxp,))
+            c.row_factory = sqlite3.Row
+        return c
+
+    def q(self, sql, *a):
+        return self.db.execute(sql, a).fetchall()
+
+    def one(self, sql, *a):
+        r = self.db.execute(sql, a).fetchone()
+        return r[0] if r else None
+
+    def run(self, sql, *a):
+        with self.db:
+            self.db.execute(sql, a)
+
+    def refresh(self):
+        with self.lock:
+            n = corpus.refresh(ROOT, self.idxp)
+            if n or not self.text:
+                t = collections.defaultdict(list)
+                for r in self.q("select work,zh from x.lines order by work,n"):
+                    t[r["work"]].append(r["zh"])
+                self.text = {k: "\n".join(v) for k, v in t.items()}
+                self.rank = {r["w"]: i for i, r in enumerate(self.q("select w from x.wc group by w order by sum(n) desc"), 1)}
+                self.crank = {r["c"]: i for i, r in enumerate(self.q("select c from x.cc group by c order by sum(n) desc"), 1)}
+
+    # ---------- 작품 ----------
+    def works(self):
+        known = self.known()
+        names = {r["w"] for r in self.q("select distinct w from x.names where w not in (select s from d.ce)")}
+        tot, ok = collections.Counter(), collections.Counter()
+        for r in self.q("select work,w,n from x.wc"):
+            if r["w"] not in names:
+                tot[r["work"]] += r["n"]
+                if r["w"] in known:
+                    ok[r["work"]] += r["n"]
+        seen = {r["work"] for r in self.q("select work from watched")}
+        return [dict(r, cover=ok[r["id"]] / max(1, tot[r["id"]]), watched=r["path"] in seen)
+                for r in self.q("select * from x.works order by path")]
+
+    def work(self, i):
+        r = self.q("select * from x.works where id=?", i)
+        return dict(r[0]) if r else None
+
+    def known(self):
+        return {r["w"] for r in self.q("select w from known")}
+
+    # ---------- 빈도 ----------
+    def count(self, w):
+        """{n: 전체 횟수, works: 나온 편 수}. 단어로 끊긴 횟수를 세고, 한 단어로 안 끊기는 표현은 글자 그대로 찾는다."""
+        r = self.q("select sum(n) s, count(*) c from x.wc where w=?", w)[0]
+        if r["s"]:
+            return {"n": r["s"], "works": r["c"]}
+        ns = [t.count(w) for t in self.text.values()]
+        return {"n": sum(ns), "works": sum(1 for n in ns if n)}
+
+    # ---------- 뜻·한자음 ----------
+    def forms(self, c):
+        """간체 → 한국에서 쓰는 정자들."""
+        t = self.one("select trad from d.ch where c=?", c)
+        return list(t) if t else [c]
+
+    def huneum(self, c):
+        out = [{"eum": r["eum"], "hun": r["hun"]} for r in self.q("select eum,hun from d.hun where h=?", c)]
+        return [x for x in out if x["hun"]] or out
+
+    def eum(self, c):
+        """글자의 대표 소리: 한국 한자어에서 가장 많이 쓰는 것 (行 행·항 → 행). 두음법칙을 입기 전 소리로 (료, 량)."""
+        es = list(dict.fromkeys(x["eum"] for x in self.huneum(c)))
+        if len(es) < 2:
+            return es[0] if es else ""
+        n = collections.Counter()
+        for r in self.q("select h,r,f from d.kwc where c=? and length(h)=length(r)", c):
+            n[r["r"][r["h"].index(c)]] += r["f"]
+        best = max(es, key=lambda x: n[x])
+        first, rest = divmod(ord(best) - 0xAC00, 588)   # 초성, 나머지 (ㄴ=2 ㄹ=5 ㅇ=11)
+        for i in {11: (5, 2), 2: (5,)}.get(first, ()):
+            if chr(0xAC00 + i * 588 + rest) in es:
+                return chr(0xAC00 + i * 588 + rest)
+        return best
+
+    def entries(self, w):
+        rows = [dict(r) for r in self.q("select t,py,en from d.ce where s=?", w)]
+        low = [r for r in rows if not r["py"][:1].isupper() and not r["en"].startswith(("variant of", "old variant"))]
+        return low or rows
+
+    def std(self, t):
+        return "".join(self.one("select k from d.form where c=?", c) or c for c in t)
+
+    def sino(self, w, entries=None):
+        """(정자, 한자음, 한국어에서도 쓰는 말인가)"""
+        ts = [self.std(e["t"]) for e in (self.entries(w) if entries is None else entries)]
+        ts += [e["t"] for e in entries or []]
+        if len(w) == 1:   # 한 글자는 옥편 소리 그대로 (了 료, 两 량)
+            for t in ts + self.forms(w):
+                r = self.eum(t)
+                if r:
+                    return t, r, False
+        for t in ts:
+            r = self.q("select r,f from d.kw where h=? order by f desc", t)
+            if r and r[0]["f"]:
+                return t, r[0]["r"], True
+        import hanja   # 빈도 0 인 표제어에는 북한식 소리(련접)가 섞여 있어 두음법칙을 적용한 글자별 소리를 쓴다
+        if ts:
+            return ts[0], hanja.translate(ts[0], "substitution"), False
+        import opencc
+        if not hasattr(self, "cc"):
+            self.cc = opencc.OpenCC("s2t")
+        t = self.std(self.cc.convert(w))
+        return t, hanja.translate(t, "substitution"), False
+
+    def ai_get(self, kind, k):
+        b = self.one("select body from ai where kind=? and k=?", kind, k)
+        return json.loads(b) if b else None
+
+    def ai_keys(self, kind):
+        return {r["k"] for r in self.q("select k from ai where kind=?", kind)}
+
+    def save_ai(self, kind, k, body, model):
+        self.run("insert or replace into ai values(?,?,?,?,?)", kind, k, json.dumps(body, ensure_ascii=False), model, time.time())
+
+    def meaning(self, w):
+        """(뜻, 출처). 노트 → AI 풀이 → 용어집 → 영어 사전 순."""
+        r = self.q("select ko from x.notes where w=? and ko<>'' order by length(ko) limit 1", w)
+        if r:
+            return r[0]["ko"], "노트"
+        a = self.ai_get("word", w)
+        if a and a["ko"]:
+            return a["ko"], "AI"
+        r = self.one("select ko from x.names where w=? limit 1", w)
+        if r:
+            return r, "용어집"
+        e = self.entries(w)
+        return (e[0]["en"].replace("/", "; "), "영어 사전") if e else ("", "")
+
+    def pinyin(self, w):
+        r = self.one("select py from x.notes where w=? and py<>'' limit 1", w)
+        return r or subs.pinyin_line(w).replace(" ", "")
+
+    def brief(self, w, known):
+        """목록 한 줄에 필요한 것."""
+        t, r, kr = self.sino(w, self.entries(w))
+        m, src = self.meaning(w)
+        return dict(w=w, py=self.pinyin(w), trad=t, sino=r, kr=kr, ko=m, src=src, known=w in known, rank=self.rank.get(w), **self.count(w))
+
+    # ---------- 목록 ----------
+    def new_words(self, work, limit, offset):
+        """모르는 단어를 전체 자막에서 자주 나오는 순으로. 사전·노트에 없는 것(인명·토막)은 뺀다."""
+        flt = """ and w not in (select w from known) and (w in (select s from d.ce where py<>'' and substr(py,1,1)=lower(substr(py,1,1)))
+                  or w in (select w from x.notes)) and w not in (select k from ai where kind='word' and body like '{"ko": "",%')"""
+        if work:
+            flt += " and w in (select w from x.wc where work=%d)" % work
+        total = self.one("select count(*) from (select w from x.wc where 1" + flt + " group by w)")
+        rows = self.q("select w from x.wc where 1" + flt + " group by w order by sum(n) desc, w limit ? offset ?", limit, offset)
+        return [r["w"] for r in rows], total
+
+    def example(self, w, work=None, skip=None, limit=1):
+        """짧고 번역이 있는 줄을 작품마다 골고루."""
+        out, cand = [], []
+        ids = [work] if work else [i for i, t in self.text.items() if w in t]
+        for i in ids:
+            part = "and n in (%s)" % ",".join(map(str, self._line_nos(i, w)[:400])) if not work or w in self.text.get(i, "") else "and 0"
+            rows = self.q(f"select l.*, k.title, k.path from x.lines l join x.works k on k.id=l.work where work=? {part}", i)
+            rows = [r for r in rows if (r["work"], r["n"]) != skip]
+            rows.sort(key=lambda r: (not r["ko"], w not in r["toks"].split("\t"), abs(len(r["zh"]) - 9)))
+            cand.append(rows[:limit])
+        for k in range(limit):
+            out += [c[k] for c in cand if len(c) > k]
+        return [dict(r) for r in out[:limit]]
+
+    def _line_nos(self, i, w):
+        t, p, last, n, out = self.text[i], 0, 0, 0, []
+        while (p := t.find(w, p)) >= 0:
+            n += t.count("\n", last, p); last = p
+            if not out or out[-1] != n:
+                out.append(n)
+            p += len(w)
+        return out
+
+    # ---------- 글자·단어 카드 ----------
+    def touch(self, kind, k, work, n):
+        """조회 기록을 남기고 (몇 번째, 지난번 시각) 을 돌려준다. 1분 안에 같은 것을 다시 누르면 세지 않는다."""
+        last = self.one("select max(ts) from seen where kind=? and k=?", kind, k)
+        if not last or time.time() - last > 60:
+            self.run("insert into seen values(?,?,?,?,?)", kind, k, time.time(), work, n)
+        times = [r["ts"] for r in self.q("select ts from seen where kind=? and k=? order by ts desc", kind, k)]
+        return {"times": len(times), "prev": times[1] if len(times) > 1 else None}
+
+    def nth(self, c, work, n, i):
+        """이 글자가 지금 줄에서 몇 번째 등장인가: 이 작품 안에서, 그리고 '봤음' 작품까지 합쳐서."""
+        t = self.text.get(work)
+        if t is None or n is None:
+            return None
+        rows = t.split("\n")
+        if not 0 <= n < len(rows):
+            return None
+        here = sum(r.count(c) for r in rows[:n]) + rows[n][:(i or 0) + 1].count(c)
+        before = self.one("select coalesce(sum(n),0) from x.cc where c=? and work<>? and work in "
+                          "(select id from x.works where path in (select work from watched))", c, work)
+        return {"here": max(1, here), "in_work": t.count(c), "cum": before + max(1, here)}
+
+    def radical(self, r):
+        h = self.huneum(RAD.get(r, r))
+        return f"{h[0]['hun'].split(',')[0].strip() or h[0]['eum']}" if h else ""
+
+    def char(self, c):
+        r = self.q("select * from d.ch where c=?", c)
+        d = dict(r[0]) if r else dict(c=c, trad=c, pinyin="", strokes=0, en="", radical="", decomp="", etym="{}")
+        e = json.loads(d.pop("etym"))
+        d["forms"] = [{"h": f, "readings": self.huneum(f)} for f in self.forms(c)]
+        d["radical_ko"] = self.radical(d["radical"]) if d["radical"] else ""
+        d["parts"] = [{"c": x, "ko": self.radical(x), "role": ("뜻" if x == e.get("semantic") else "") + ("소리" if x == e.get("phonetic") else "")}
+                      for x in dict.fromkeys(re.findall(r"[㐀-䶿一-鿿⺀-⻿]", d["decomp"])) if x != c]
+        d["etype"] = {"pictophonetic": "형성자 (뜻 부분 + 소리 부분)", "ideographic": "회의자 (뜻을 모은 글자)", "pictographic": "상형자 (모양을 본뜬 글자)"}.get(e.get("type"), "")
+        d["hint"] = e.get("hint", "")
+        s = self.q("select sum(n) s,count(*) c from x.cc where c=?", c)[0]
+        d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), ai=self.ai_get("char", c))
+        # 드라마에 나온, 이 글자가 든 단어
+        rows = self.q("select w,sum(n) s from x.wc where w like ? and length(w)>1 and (w in (select s from d.ce) or w in (select w from x.notes)) "
+                      "group by w order by s desc limit 10", f"%{c}%")
+        known = self.known()
+        d["zh_words"] = [self.brief(r["w"], known) for r in rows]
+        # 한국 한자어 (같은 소리는 하나만, 중국어 사전에도 있는 표기를 먼저)
+        out, seen = [], set()
+        fs = set(d["trad"]) | {self.std(c)}
+        for r in self.q("select distinct k.h,k.r,k.f,exists(select 1 from d.ce where t=k.h) zh from d.kwc k where k.c in (%s) and length(k.r)>1 "
+                        "order by k.f desc, zh desc limit 60" % ",".join("?" * len(fs)), *fs):
+            if r["r"] not in seen:
+                seen.add(r["r"]); out.append({"h": r["h"], "r": r["r"]})
+        d["kr_words"] = out[:12]
+        return d
+
+    def word(self, w, work=None, n=None):
+        d = self.brief(w, self.known())
+        d["en"] = [e["en"].replace("/", "; ") for e in self.entries(w)[:3]]
+        d["ai"] = self.ai_get("word", w)
+        d["chars"] = []
+        for c in dict.fromkeys(re.findall(HZ, w)):
+            a = self.ai_get("char", c)
+            h = [x for f in self.forms(c) for x in self.huneum(f)]
+            d["chars"].append({"c": c, "ko": (a or {}).get("hun") or (h[0]["hun"].split(",")[0] or h[0]["eum"] if h else "")})
+        d["examples"] = self.example(w, skip=(work, n), limit=5)
+        raw = sum(t.count(w) for t in self.text.values())
+        d["raw"] = raw if raw > d["n"] else None
+        return d
+
+    # ---------- AI 풀이 재료 ----------
+    def ai_input(self, kind, k):
+        if kind == "word":
+            return {"w": k, "예문": [f"{e['zh']} || {e['ko']}" for e in self.example(k, limit=2)]}
+        ws = self.q("select w from x.wc where w like ? and w in (select s from d.ce) group by w order by sum(n) desc limit 6", f"%{k}%")
+        return {"c": k, "정자": "".join(self.forms(k)), "훈음": "; ".join(x["hun"] for f in self.forms(k) for x in self.huneum(f) if x["hun"]),
+                "단어": [r["w"] for r in ws]}
+
+    def valid_kw(self, c, h, r):
+        """AI 가 든 한국 한자어: 글자가 들어 있고 사전에 있는 표기·소리만 통과."""
+        fs = set(self.forms(c)) | {c, self.std(c)}
+        return bool(fs & set(h)) and bool(self.q("select 1 from d.kw where h in (?,?) and r=? limit 1", h, self.std(h), r))
+
+    def top_chars(self, n):
+        return [r["c"] for r in self.q("select c from x.cc group by c order by sum(n) desc limit ?", n)]
+
+    def top_words(self, n):
+        """뜻이 영어 사전뿐인, 자주 나오는 모르는 단어."""
+        ws, _ = self.new_words(None, n, 0)
+        return [w for w in ws if not self.one("select 1 from x.notes where w=? and ko<>''", w)]
+
+    def here(self, w, work):
+        """이 작품에서의 횟수 (count 와 같은 기준)."""
+        return self.one("select n from x.wc where w=? and work=?", w, work) or self.text[work].count(w)
+
+    def hun_line(self, c):
+        xs = [x["hun"] or x["eum"] for f in self.forms(c) for x in self.huneum(f)]
+        return " · ".join(dict.fromkeys(xs)) or (self.ai_get("char", c) or {}).get("hun", "")
