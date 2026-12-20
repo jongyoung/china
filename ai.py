@@ -22,6 +22,14 @@ CHAR = """한국인(중국어 HSK 2급, 한자에 관심 많은 성인)을 위�
 """
 
 
+TITLE = """한자를 잘 모르는 한국인이 중국 드라마 목록에서 작품을 알아보게 돕는다. 각 항목은 중국어 제목, 영상 제목, 줄거리 메모다.
+- ko: 자연스러운 한국어 제목 (25자 이내, 중국어 제목의 뜻을 살려서. 한자·기호 없이).
+- desc: 누가 무엇을 하는 이야기인지 한 줄 (45자 이내, 메모에 있는 내용만).
+출력은 JSON 하나만: {"items":[{"k":"중국어 제목 그대로","ko":"","desc":""}]}
+
+"""
+
+
 def ask(prompt, model=MODEL, timeout=600):
     r = subprocess.run(["claude", "-p", "--model", model, "--output-format", "text"], input=prompt,
                        capture_output=True, text=True, timeout=timeout, cwd=os.path.expanduser("~"))
@@ -45,6 +53,16 @@ def make(store, kind, keys):
         got[k] = {x: it.get(x, "") for x in (("ko", "note") if kind == "word" else ("hun", "ko", "kw"))}
         store.save_ai(kind, k, got[k], MODEL)
     return got
+
+
+def titles(store):
+    """아직 없는 작품의 한국어 제목·한 줄 소개."""
+    todo = store.untitled()
+    if todo:
+        keys = {t["k"] for t in todo}
+        for it in ask(TITLE + json.dumps(todo, ensure_ascii=False)):
+            if it.get("k") in keys and it.get("ko"):
+                store.save_ai("title", it["k"], {"ko": str(it["ko"]), "desc": str(it.get("desc", ""))}, MODEL)
 
 
 def fill(store, words, chars, jobs):

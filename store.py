@@ -19,6 +19,12 @@ RAD = dict(zip("扌氵亻忄讠饣钅纟艹辶犭礻衤刂灬攵爫罒冫丬⺮�
                "手水人心言食金糸艸辵犬示衣刀火攴爪网冰爿竹疒宀冖彳彡勹囗廴夂卩亠厂广阜肉"))
 
 
+def season(path):
+    """시즌 번호순 (01 → 01_빠진부분 → 01.5 → 02), 번호 없는 것은 맨 뒤."""
+    m = re.search(r"/시즌(\d+(?:\.\d+)?)", path)
+    return (float(m[1]) if m else float("inf"), path)
+
+
 class Store:
     def __init__(self):
         os.makedirs(DATA, exist_ok=True)
@@ -88,6 +94,31 @@ class Store:
         seen = {r["work"] for r in self.q("select work from watched")}
         return [dict(r, cover=ok[r["id"]] / max(1, tot[r["id"]]), watched=r["path"] in seen)
                 for r in self.q("select * from x.works order by path")]
+
+    def groups(self):
+        """시즌을 작품으로 묶는다 (첫 폴더 이름 기준). 최근에 만든 작품이 먼저."""
+        g = {}
+        for w in self.works():
+            g.setdefault(w["path"].split("/")[0], []).append(w)
+        for ws in g.values():
+            ws.sort(key=lambda w: season(w["path"]))
+        return sorted(g.items(), key=lambda kv: -max(w["made"] for w in kv[1]))
+
+    def title(self, key):
+        return self.ai_get("title", key) or {"ko": "", "desc": ""}
+
+    def untitled(self):
+        out, have = [], self.ai_keys("title")
+        for r in self.q("select path,title from x.works order by path"):
+            k = r["path"].split("/")[0]
+            if k in have:
+                continue
+            have.add(k)
+            f = next((p for p in (os.path.join(ROOT, r["path"], n) for n in corpus.NOTE_FILES) if os.path.exists(p)), None)
+            t = re.sub(r"<style>.*?</style>|<[^>]+>", " ", open(f, encoding="utf-8").read(), flags=re.S) if f else ""
+            i = max(t.rfind("영상 개요", 0, 3000), 0)
+            out.append({"k": k, "영상 제목": r["title"], "메모": re.sub(r"\s+", " ", t[i:i + 1200])})
+        return out
 
     def work(self, i):
         r = self.q("select * from x.works where id=?", i)

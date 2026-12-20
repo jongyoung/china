@@ -5,10 +5,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import subs
 
 HZ = r"[㐀-䶿一-鿿]"
-VER = "1"   # 색인 형식이 바뀌면 올린다
+VER = "2"   # 색인 형식이 바뀌면 올린다
 NOTE_FILES = ("study_notes.html", "study_notes.md", "어휘_문장구조.md")
 SCHEMA = """
-create table if not exists works(id integer primary key, path text unique, title text, url text, stamp text, nlines int, dur real);
+create table if not exists works(id integer primary key, path text unique, title text, url text, stamp text, nlines int, dur real, made real);
 create table if not exists lines(work int, n int, start real, zh text, py text, ko text, toks text, primary key(work,n));
 create table if not exists wc(w text, work int, n int, first int, primary key(w,work)) without rowid;
 create table if not exists cc(c text, work int, n int, primary key(c,work)) without rowid;
@@ -34,6 +34,12 @@ def stamp(d):
         p = os.path.join(d, f)
         s.append(str(os.stat(p).st_mtime_ns) if os.path.exists(p) else "-")
     return "|".join(s)
+
+
+def made(d):
+    """작품을 처음 만든 시각 = 영상 정보를 받은 파일의 생성일 (자막을 고쳐도 안 바뀐다)."""
+    ts = [os.stat(p) for p in (os.path.join(d, f) for f in ("meta.json", "zh.srt")) if os.path.exists(p)]
+    return min(getattr(s, "st_birthtime", s.st_mtime) for s in ts)
 
 
 def note_rows(d):
@@ -83,6 +89,8 @@ def glossary(d):
 def refresh(root, dbp, log=print):
     """색인을 최신으로. 바뀐 작품 수를 돌려준다."""
     db = sqlite3.connect(dbp)
+    if db.execute("select 1 from sqlite_master where name='works'").fetchone() and "made" not in [r[1] for r in db.execute("pragma table_info(works)")]:
+        db.execute("alter table works add column made real")
     db.executescript(SCHEMA)
     paths = find(root)
     old = {p: (i, s) for i, p, s in db.execute("select id,path,stamp from works")}
@@ -130,8 +138,8 @@ def refresh(root, dbp, log=print):
         db.executemany("insert into cc values(?,?,?)", [(c, i, n) for c, n in C.items()])
         db.executemany("insert into notes values(?,?,?,?)", [(w, i, a, b) for w, (a, b) in note_rows(d).items()])
         db.executemany("insert into names values(?,?,?)", [(w, i, k) for w, k in glossary(d).items()])
-        db.execute("update works set title=?,url=?,stamp=?,nlines=?,dur=? where id=?",
-                   (meta.get("title") or p, meta.get("webpage_url") or "", st, len(rows), zh[-1][1] if zh else 0, i))
+        db.execute("update works set title=?,url=?,stamp=?,nlines=?,dur=?,made=? where id=?",
+                   (meta.get("title") or p, meta.get("webpage_url") or "", st, len(rows), zh[-1][1] if zh else 0, made(d), i))
         db.commit()
         log(f"색인: {p} ({len(rows):,}줄)")
     db.commit(); db.close()

@@ -16,10 +16,32 @@ VOCAB = "어휘_문장구조.md"
 e = html.escape
 store = None
 ai_lock = threading.Lock()
+tried = set()
 
 
 def name(path):
-    return path.replace("_", " ").replace("/", " · ")
+    """화면에 보이는 작품 이름: 한국어 제목이 있으면 그것, 없으면 폴더 이름."""
+    k, _, season = path.partition("/")
+    return " · ".join(x for x in (store.title(k)["ko"] or k.replace("_", " "), season.replace("_", " ")) if x)
+
+
+def make_titles():
+    """새 작품의 한국어 제목을 뒤에서 만든다. 실패하면 다음에 서버를 켤 때 다시 한다."""
+    todo = {t["k"] for t in store.untitled()} - tried
+    if todo:
+        tried.update(todo)
+
+        def go():
+            with ai_lock:
+                try:
+                    ai.titles(store)
+                except Exception:
+                    traceback.print_exc()
+        threading.Thread(target=go, daemon=True).start()
+
+
+def day(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
 
 
 def page(title, body, cls="", here=""):
@@ -95,14 +117,23 @@ def seed_box():
 # ---------- 화면 ----------
 def home(q):
     store.refresh()
-    ws = store.works()
-    rows = "".join(
-        f'<tr><td><a href="/w/{w["id"]}">{e(name(w["path"]))}</a><div class="sub">{e(w["title"])}</div></td>'
-        f'<td class="num">{w["nlines"]:,}</td><td class="num">{w["cover"]:.0%}<div class="bar"><i style="width:{w["cover"]:.0%}"></i></div></td>'
-        f'<td class="num"><label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label></td></tr>' for w in ws)
-    return page("중국어 드라마 공부", f'<h1>작품 {len(ws)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. '
-                f'<b>아는 비율</b>은 그 작품 대사에서 아는 단어가 차지하는 몫입니다. 높을수록 보기 쉽습니다.</p>{seed_box()}'
-                f'<div class="tw"><table><thead><tr><th>작품</th><th>대사 줄</th><th>아는 비율</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>', here="/")
+    make_titles()
+    gs = store.groups()
+    out = []
+    for k, ws in gs:
+        t = store.title(k)
+        days = sorted(day(w["made"]) for w in ws)
+        made = days[0] + (f" ~ {days[-1]}" if days[-1] != days[0] else "")
+        rows = "".join(
+            f'<li><a href="/w/{w["id"]}">{e(w["path"].partition("/")[2].replace("_", " ") or "보기")}</a><span class="sub">{day(w["made"])}</span>'
+            f'<span class="num">{w["nlines"]:,}줄</span><span class="num">아는 비율 {w["cover"]:.0%}<span class="bar"><i style="width:{w["cover"]:.0%}"></i></span></span>'
+            f'<label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label></li>' for w in ws)
+        head = e(t["ko"]) or zh(k.replace("_", " "))
+        out.append(f'<section class="show"><h2>{head}</h2>' + (f'<p class="orig">{zh(k.replace("_", " "))}</p>' if t["ko"] else "")
+                   + (f'<p>{e(t["desc"])}</p>' if t["desc"] else "")
+                   + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul></section>')
+    return page("중국어 드라마 공부", f'<h1>작품 {len(gs)}개, {sum(len(ws) for _, ws in gs)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. 최근에 만든 작품이 위에 있습니다. '
+                f'<b>아는 비율</b>은 대사에서 아는 단어가 차지하는 몫이고, 높을수록 보기 쉽습니다.</p>{seed_box()}{"".join(out)}', here="/")
 
 
 def notes_body(w, fname):
@@ -148,7 +179,7 @@ def work(q, i):
         body = f'{pg}<ol class="script">{"".join(line(r) for r in rows)}</ol>{pg}'
     bar = "".join(f'<a href="?tab={t}"{" class=on" if t == tab else ""}>{n}</a>' for t, n in tabs)
     yt = f' · <a href="{e(w["url"])}" rel="noreferrer" target="_blank">영상</a>' if w["url"].startswith("http") else ""
-    return page(name(w["path"]), f'<p class="crumb"><span id="work">{e(name(w["path"]))}</span>{yt}</p><div class="tabs">{bar}</div>{body}')
+    return page(name(w["path"]), f'<p class="crumb"><span id="work">{e(name(w["path"]))}</span> · 만든 날 {day(w["made"])}{yt}</p><div class="tabs">{bar}</div>{body}')
 
 
 def words(q):
@@ -169,7 +200,7 @@ def known(q):
 def history(q):
     rows = store.q("select k,count(*) c,max(ts) t from seen where kind='char' group by k order by c desc,t desc limit 300")
     li = "".join(f'<tr><td>{zh(r["k"], r["k"])}</td><td>{e(store.hun_line(r["k"]))}</td>'
-                 f'<td class="num">{r["c"]}번</td><td class="num">{time.strftime("%Y-%m-%d", time.localtime(r["t"]))}</td></tr>' for r in rows)
+                 f'<td class="num">{r["c"]}번</td><td class="num">{day(r["t"])}</td></tr>' for r in rows)
     table = f'<div class="tw"><table><thead><tr><th>글자</th><th>훈음</th><th>찾은 횟수</th><th>마지막</th></tr></thead><tbody>{li}</tbody></table></div>'
     return page("찾아본 글자", '<h1>찾아본 글자</h1><p>여러 번 찾은 글자가 위에 있습니다. 자꾸 잊는 글자이니 여기부터 복습하면 좋습니다.</p>'
                 + (table if li else "<p>아직 없습니다. 문장에서 글자를 눌러 보세요.</p>"), here="/history")

@@ -29,6 +29,8 @@ class T(unittest.TestCase):
         os.symlink(os.path.join(HERE, "data", "dict.db"), os.path.join(TMP, "data", "dict.db"))
         work("甲/시즌01", ["完成任务", "任务失败了", "他接任务"], ["임무 완수", "임무 실패", "임무를 받다"], NOTE)
         work("乙", ["新任务来了", "连接系统"], ["새 임무다", "시스템 연결"], NOTE)
+        work("甲/시즌02", ["你好"], ["안녕"])
+        server.tried.update(("甲", "乙"))
         server.store = cls.s = S.Store()
         cls.s.refresh()
         cls.ids = {w["path"]: w["id"] for w in cls.s.works()}
@@ -101,6 +103,20 @@ class T(unittest.TestCase):
                               ("/api/char?c=ab", None, {})):
             with self.assertRaises(urllib.error.HTTPError):
                 self.call(path, body, **h)
+
+    def test_home_groups_seasons_with_dates(self):
+        self.s.save_ai("title", "甲", {"ko": "갑 이야기", "desc": "한 줄 소개"}, "test")
+        server.tried.update(("甲", "乙", "丙"))   # 시험에서는 claude 를 부르지 않는다
+        g = dict(self.s.groups())
+        self.assertEqual([w["path"] for w in g["甲"]], ["甲/시즌01", "甲/시즌02"])
+        ps = ["가/다른판본", "가/시즌10", "가/시즌01.5_나", "가/시즌02", "가/시즌01_빠진부분", "가/시즌01"]
+        self.assertEqual(sorted(ps, key=S.season), [ps[5], ps[4], ps[2], ps[3], ps[1], ps[0]])
+        h = self.call("/")
+        self.assertEqual(h.count('class="show"'), len(g))
+        for x in ("갑 이야기", "한 줄 소개", "시즌02", server.day(g["甲"][0]["made"])):
+            self.assertIn(x, h)
+        self.assertEqual(server.name("甲/시즌01"), "갑 이야기 · 시즌01")
+        self.assertEqual([t["k"] for t in self.s.untitled()], ["乙"])
 
     def test_refresh_only_when_changed(self):
         self.assertEqual(corpus.refresh(TMP, self.s.idxp), 0)
