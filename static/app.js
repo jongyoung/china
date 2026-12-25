@@ -167,6 +167,51 @@ async function videoCheck(b, box, msg) {
     ${d.watched ? "" : "아직 ‘봤음’ 표시가 없는 편입니다."}</p>${d.why ? `<p class="sub">${esc(d.why)}</p>` : ""}
     <p><button data-vdelete="${d.safe ? "" : "force"}">${d.safe ? "" : "그래도 "}지우기</button> <button data-vcancel>취소</button></p>`;
 }
+// 시리즈 전체 지우기: 편마다 확인해서 다시 받을 수 있는 것과 없는 것을 나눠 묻는다
+const vname = b => $("a[href^='/w/']", b.closest("li"))?.textContent || b.dataset.video;
+function deleted(box, d) {
+  $("[data-vcheck]", box)?.remove();
+  $(".vmsg", box).textContent = `지웠습니다. ${gb(d.freed)} 확보, 남은 공간 ${gb(d.free)}.`;
+}
+async function seriesCheck(b, msg) {
+  const boxes = $$("[data-video]", b.closest(".show")).filter(x => $("[data-vcheck]", x)), res = new Map(), todo = [...boxes];
+  b.disabled = true;
+  const show = () => { msg.textContent = `링크가 살아 있는지 확인하는 중… ${res.size}/${boxes.length}`; };
+  show();
+  await Promise.all([1, 2, 3].map(async () => {
+    for (let x; (x = todo.shift());) {
+      res.set(x, await api("/api/video/check?path=" + encodeURIComponent(x.dataset.video)).catch(e => ({ error: e.message })));
+      show();
+    }
+  }));
+  b.disabled = false;
+  const all = boxes.map(x => [x, res.get(x)]), ok = all.filter(([, d]) => d.safe), risky = all.filter(([, d]) => !d.error && !d.safe), skip = all.filter(([, d]) => d.error);
+  const total = l => gb(l.reduce((s, [, d]) => s + d.size, 0)), names = l => l.map(([x]) => esc(vname(x))).join(", ");
+  const why = d => d.edited ? "편집본" : d.online === "gone" ? "링크 없어짐" : "링크 확인 못 함";
+  const unseen = all.filter(([, d]) => !d.error && !d.watched);
+  msg.innerHTML = (ok.length ? `<p>나중에 다시 받을 수 있음: ${names(ok)}</p>` : "")
+    + (risky.length ? `<p><b class="warn">다시 못 받을 수 있음: ${risky.map(([x, d]) => `${esc(vname(x))} (${why(d)})`).join(", ")}</b></p>` : "")
+    + (skip.length ? `<p>지금은 못 지움: ${skip.map(([x, d]) => `${esc(vname(x))} (${esc(d.error)})`).join(", ")}</p>` : "")
+    + (unseen.length ? `<p>아직 ‘봤음’ 표시가 없음: ${names(unseen)}</p>` : "")
+    + `<p>${ok.length ? `<button data-sdelete="ok">${risky.length ? "다시 받을 수 있는 " : ""}${ok.length}편 지우기 (${total(ok)})</button> ` : ""}`
+    + `${risky.length ? `<button data-sdelete="all">그래도 ${ok.length + risky.length}편 모두 지우기 (${total([...ok, ...risky])})</button> ` : ""}<button data-vcancel>취소</button></p>`;
+  msg.plan = { ok, all: [...ok, ...risky] };
+}
+async function seriesDelete(b, box, msg) {
+  const list = msg.plan[b.dataset.sdelete], fails = [], btn = $("[data-scheck]", box);
+  let n = 0, freed = 0, free;
+  btn.disabled = true;
+  for (const [i, [x, d]] of list.entries()) {
+    msg.textContent = `지우는 중… ${i + 1}/${list.length}`;
+    try {
+      const r = await api("/api/video/delete", { path: x.dataset.video, force: !d.safe });
+      deleted(x, r); n++; freed += r.freed; free = r.free;
+    } catch (e) { fails.push(`${vname(x)}: ${e.message}`); }
+  }
+  msg.textContent = (n ? `${n}편을 지웠습니다. ${gb(freed)} 확보, 남은 공간 ${gb(free)}.` : "지운 것이 없습니다.") + (fails.length ? ` 못 지운 것: ${fails.join(" / ")}` : "");
+  const left = $$("[data-vcheck]", box.closest(".show")).length;
+  if (left) { btn.textContent = `남은 영상 ${left}편 지우기`; btn.disabled = false; } else btn.remove();
+}
 async function videoJobs() {
   const boxes = $$("[data-job]").map(x => [x, x.closest("[data-video]")]);
   if (!boxes.length) return;
@@ -203,10 +248,10 @@ document.addEventListener("click", async e => {
     else if (t.matches("[data-vdelete]")) {
       const box = t.closest("[data-video]");
       t.disabled = true;
-      const d = await api("/api/video/delete", { path: box.dataset.video, force: t.dataset.vdelete === "force" });
-      $("[data-vcheck]", box)?.remove();
-      $(".vmsg", box).textContent = `지웠습니다. ${gb(d.freed)} 확보, 남은 공간 ${gb(d.free)}.`;
-    } else if (t.matches("[data-vfetch]")) {
+      deleted(box, await api("/api/video/delete", { path: box.dataset.video, force: t.dataset.vdelete === "force" }));
+    } else if (t.matches("[data-scheck]")) await seriesCheck(t, $(".vmsg", t.closest("[data-series]")));
+    else if (t.matches("[data-sdelete]")) await seriesDelete(t, t.closest("[data-series]"), t.closest(".vmsg"));
+    else if (t.matches("[data-vfetch]")) {
       const box = t.closest("[data-video]");
       t.disabled = true;
       await api("/api/video/fetch", { path: box.dataset.video });
@@ -230,7 +275,7 @@ document.addEventListener("click", async e => {
   } catch (err) {
     if (t.matches("[data-watched]")) t.checked = !t.checked;
     if (t.matches("[data-ai]")) { t.disabled = false; t.textContent = label; }
-    const box = t.closest("[data-video],[data-next]");
+    const box = t.closest("[data-video],[data-series],[data-next]");
     if (box) { t.disabled = false; $(".vmsg", box).textContent = "안 됐습니다: " + err.message; return; }
     alert("안 됐습니다: " + err.message);
   }

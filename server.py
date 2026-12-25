@@ -137,6 +137,14 @@ def video_box(w):
     return f'<div class="video" data-video="{e(w["path"])}">{a} {b}<div class="vmsg" role="status"></div></div>'
 
 
+def series_box(ws):
+    """시즌이 여럿인 작품의 영상을 한 번에 지운다. 확인과 삭제는 화면이 편마다 부른다."""
+    ns = [n for n in (video.size(os.path.join(S.ROOT, w["path"])) for w in ws) if n]
+    if len(ws) < 2 or not ns:
+        return ""
+    return f'<div class="video" data-series><button data-scheck>시리즈 영상 전체 지우기 {len(ns)}편 {gb(sum(ns))}</button><div class="vmsg" role="status"></div></div>'
+
+
 def next_box(ws):
     """다음 편 찾기: 묶음의 마지막 시즌에서 이어 찾는다."""
     w = next((w for w in reversed(ws) if S.season(w["path"])[0] != float("inf")), ws[-1])
@@ -162,7 +170,7 @@ def home(q):
         head = e(t["ko"]) or zh(k.replace("_", " "))
         out.append(f'<section class="show"><h2>{head}</h2>' + (f'<p class="orig">{zh(k.replace("_", " "))}</p>' if t["ko"] else "")
                    + (f'<p>{e(t["desc"])}</p>' if t["desc"] else "")
-                   + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul>{next_box(ws)}</section>')
+                   + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul>{series_box(ws)}{next_box(ws)}</section>')
     total = sum(video.size(os.path.join(S.ROOT, w["path"])) for _, ws in gs for w in ws)
     return page("중국어 드라마 공부", f'<h1>작품 {len(gs)}개, {sum(len(ws) for _, ws in gs)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. 최근에 만든 작품이 위에 있습니다. '
                 f'<b>아는 비율</b>은 대사에서 아는 단어가 차지하는 몫이고, 높을수록 보기 쉽습니다.</p><p>영상 파일 <b>{gb(total)}</b>, 디스크 남은 공간 <b>{gb(video.free())}</b>. '

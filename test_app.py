@@ -177,6 +177,20 @@ class T(unittest.TestCase):
         finally:
             video.online, video.probe, video.busy, video.command = old
 
+    def test_series_delete_button(self):
+        self.assertNotIn("data-scheck", self.call("/"))                     # 지울 영상이 없다
+        ps = [os.path.join(TMP, p, "video.mp4") for p in ("甲/시즌01", "甲/시즌02", "乙")]
+        try:
+            for p in ps:
+                open(p, "w").close()
+                os.truncate(p, 10**8)
+            h = self.call("/")
+            self.assertEqual(h.count("data-scheck"), 1)                     # 한 편짜리(乙)에는 없다
+            self.assertIn("전체 지우기 2편 0.2GB", h)
+        finally:
+            for p in ps:
+                os.remove(p)
+
     def test_next_episode_session(self):
         vid, home = "zyxwvutsrqp", os.path.join(TMP, "home")
         pd = os.path.join(TMP, "projects", sessions.re.sub(r"[^A-Za-z0-9]", "-", home))

@@ -15,7 +15,7 @@
 - Python 표준 라이브러리 `http.server` + SQLite. `.venv` 는 처음 실행할 때 만들어진다 (uv 필요).
 - 이 리포는 `zh-subs` 폴더 바로 아래에 있어야 한다 (`../scripts/subs.py`, `../data/hsk12.txt` 와 작품 폴더를 쓴다). 다른 곳이면 `ZH_ROOT` 로 작품 위치를 준다.
 - `data/` 는 git 에 올라가지 않는다. `data/user.db` 가 아는 단어·찾아본 기록·AI 풀이의 원본이고 `data/backup/` 에 하루 한 벌씩 14벌 남는다. `index.db`·`dict.db` 는 지워도 다시 만들어진다. 로그는 `data/server.log`.
-- **영상 지우기**: 작품 목록과 각 편 화면에서 `video.mp4`·`audio.m4a` 만 지운다. 지우기 전에 링크가 살아 있는지, 직접 편집한 영상인지 알려 준다. 주소·길이·크기는 `user.db` 의 `video` 표에 남고, ‘다시 받기’로 같은 화질을 다시 받는다 (편집본은 링크만 남는다). 지운 편에 `make_subs.sh` 를 다시 돌릴 때는 `SKIP_VIDEO=1` 을 붙인다.
+- **영상 지우기**: 작품 목록과 각 편 화면에서 `video.mp4`·`audio.m4a` 만 지운다. 지우기 전에 링크가 살아 있는지, 직접 편집한 영상인지 알려 준다. 주소·길이·크기는 `user.db` 의 `video` 표에 남고, ‘다시 받기’로 같은 화질을 다시 받는다 (편집본은 링크만 남는다). 시즌이 여럿이면 ‘시리즈 영상 전체 지우기’로 한 번에 지운다. 다시 받을 수 있는 편만 지울지, 모두 지울지 고른다. 지운 편에 `make_subs.sh` 를 다시 돌릴 때는 `SKIP_VIDEO=1` 을 붙인다.
 - **다음 편 찾기**: 그 작품을 작업했던 Claude Code 세션을 찾아(`~/.claude/projects` 기록에서 영상 id 로) 백그라운드로 이어서 시킨다. 컨텍스트가 200k 이상이면 그 세션이 `handover-bg` 로 새 세션에 넘기고, 옛 세션이 없으면 새로 시작한다. ‘세션 열기’는 터미널에서 `claude attach` 를 연다. 다른 폴더에서 작업했으면 `ZH_SESSION_DIRS`(`:` 로 구분).
 - 영상 지우기·다시 받기·다음 편 찾기는 `HOST=0.0.0.0` 으로 켜도 이 맥에서 연 화면에서만 된다.
 - 사전: Unicode Unihan, libhangul hanja.txt(BSD), CC-CEDICT(CC BY-SA), Make Me a Hanzi, FrequencyWords. 내려받아 쓰며 리포에는 넣지 않는다.
