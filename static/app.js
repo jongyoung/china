@@ -153,6 +153,38 @@ function clickChar(i) {
   return showCard(i.textContent, i.closest("[data-w]")?.dataset.w, ctx);
 }
 
+// 영상 지우기: 링크를 확인하고 한 번 더 물은 뒤 지운다
+const gb = n => (n / 1e9).toFixed(1) + "GB";
+async function videoCheck(b, box, msg) {
+  b.disabled = true; msg.textContent = "링크가 살아 있는지 확인하는 중…";
+  let d;
+  try { d = await api("/api/video/check?path=" + encodeURIComponent(box.dataset.video)); } finally { b.disabled = false; msg.textContent = ""; }
+  const why = [];
+  if (d.edited) why.push("직접 편집한 영상이라 링크로는 자막과 맞는 영상을 다시 받을 수 없습니다.");
+  if (d.online === "gone") why.push("링크의 영상이 없어져 다시 받을 수 없습니다.");
+  if (d.online === "unknown") why.push("링크를 확인하지 못했습니다. 나중에 못 받을 수도 있습니다.");
+  msg.innerHTML = `<p>${why.length ? `<b class="warn">${why.join(" ")}</b>` : "링크가 살아 있어 나중에 다시 받을 수 있습니다."}
+    ${d.watched ? "" : "아직 ‘봤음’ 표시가 없는 편입니다."}</p>${d.why ? `<p class="sub">${esc(d.why)}</p>` : ""}
+    <p><button data-vdelete="${d.safe ? "" : "force"}">${d.safe ? "" : "그래도 "}지우기</button> <button data-vcancel>취소</button></p>`;
+}
+async function videoJobs() {
+  const boxes = $$("[data-job]").map(x => [x, x.closest("[data-video]")]);
+  if (!boxes.length) return;
+  const d = await api("/api/video/jobs").catch(() => null);
+  for (const [x, box] of d ? boxes : []) {
+    const j = d[box.dataset.video];
+    if (j?.state === "wait") x.textContent = "앞의 영상을 다 받으면 시작합니다";
+    else if (j?.state === "run") x.textContent = `받는 중 ${gb(j.got)}${j.want ? ` / ${gb(j.want)} (${Math.min(99, Math.floor(j.got / j.want * 100))}%)` : ""}`;
+    else if (j?.state === "done") x.replaceWith("다 받았습니다");
+    else {
+      x.replaceWith(frag("<button data-vfetch>다시 받기</button>"));
+      $(".vmsg", box).textContent = "받지 못했습니다: " + (j?.error || "서버가 다시 켜졌습니다. 다시 누르면 이어서 받습니다");
+    }
+  }
+  setTimeout(videoJobs, 3000);
+}
+videoJobs();
+
 document.addEventListener("click", async e => {
   const t = e.target, i = t.closest(".zh i");
   if (i) return clickChar(i);
@@ -166,6 +198,30 @@ document.addEventListener("click", async e => {
     } else if (t.matches("[data-show]")) { document.body.classList.toggle("showknown"); hidebar(); }
     else if (t.matches("[data-seed]")) { await api("/api/seed", {}); location.reload(); }
     else if (t.matches("[data-watched]")) await api("/api/watched", { path: t.dataset.watched, on: t.checked });
+    else if (t.matches("[data-vcheck]")) await videoCheck(t, t.closest("[data-video]"), $(".vmsg", t.closest("[data-video]")));
+    else if (t.matches("[data-vcancel]")) t.closest(".vmsg").textContent = "";
+    else if (t.matches("[data-vdelete]")) {
+      const box = t.closest("[data-video]");
+      t.disabled = true;
+      const d = await api("/api/video/delete", { path: box.dataset.video, force: t.dataset.vdelete === "force" });
+      $("[data-vcheck]", box)?.remove();
+      $(".vmsg", box).textContent = `지웠습니다. ${gb(d.freed)} 확보, 남은 공간 ${gb(d.free)}.`;
+    } else if (t.matches("[data-vfetch]")) {
+      const box = t.closest("[data-video]");
+      t.disabled = true;
+      await api("/api/video/fetch", { path: box.dataset.video });
+      $(".vmsg", box).textContent = "";
+      const idle = !$("[data-job]");
+      t.replaceWith(frag("<span data-job>받는 중…</span>"));
+      if (idle) videoJobs();
+    } else if (t.matches("[data-nfind]")) {
+      const box = t.closest("[data-next]"), msg = $(".vmsg", box);
+      t.disabled = true; msg.textContent = "작업했던 세션을 찾아 여는 중…";
+      const d = await api("/api/next/find", { path: box.dataset.next });
+      msg.textContent = { resume: "작업했던 세션에서 이어서 찾고 있습니다.", new: "작업했던 세션이 없어 새 세션에서 찾고 있습니다.",
+        handover: `작업했던 세션이 커서(${Math.round(d.tokens / 1000)}k) 새 세션으로 넘기는 중입니다. 새 세션 이름은 ‘세션 열기’에서 볼 수 있습니다.` }[d.mode];
+      if (!$("[data-nattach]", box)) t.after(" ", frag("<button data-nattach>세션 열기</button>"));
+    } else if (t.matches("[data-nattach]")) await api("/api/next/open", { path: t.closest("[data-next]").dataset.next });
     else if (t.matches("[data-ai]")) {
       t.disabled = true; t.textContent = "만드는 중…";
       await api("/api/explain", { kind: t.dataset.ai, k: t.dataset.key });
@@ -174,6 +230,8 @@ document.addEventListener("click", async e => {
   } catch (err) {
     if (t.matches("[data-watched]")) t.checked = !t.checked;
     if (t.matches("[data-ai]")) { t.disabled = false; t.textContent = label; }
+    const box = t.closest("[data-video],[data-next]");
+    if (box) { t.disabled = false; $(".vmsg", box).textContent = "안 됐습니다: " + err.message; return; }
     alert("안 됐습니다: " + err.message);
   }
 });

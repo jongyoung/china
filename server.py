@@ -6,7 +6,7 @@ import html, json, os, re, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import ai, store as S
+import ai, sessions, store as S, video
 from corpus import HZ, subs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -114,6 +114,37 @@ def seed_box():
             '<button data-seed>HSK 1~2급 넣기</button></p>')
 
 
+def gb(n):
+    return f"{n / 1e9:.1f}GB"
+
+
+def video_box(w):
+    """영상 지우기·다시 받기 단추. 받는 중 표시는 화면(app.js)이 이어서 한다."""
+    d = os.path.join(S.ROOT, w["path"])
+    n, job, old = video.size(d), video.jobs.get(w["path"], {}), video.saved(store, w["path"])
+    url = video.link(store, w["path"])
+    a = f'<a href="{e(url)}" rel="noreferrer" target="_blank">영상 링크</a>' if url else ""
+    if job.get("state") in ("wait", "run"):
+        b = "<span data-job>받는 중…</span>"
+    elif n:
+        b = f"<button data-vcheck>영상 지우기 {gb(n)}</button>"
+    elif not url:
+        b = '<span class="sub">영상 없음</span>'
+    elif video.is_edited(store, w["path"]):
+        b = '<span class="sub">영상 없음 · 편집본이라 다시 못 받음</span>'
+    else:
+        b = f'<button data-vfetch>다시 받기{" " + gb(old["size"]) if old.get("size") else ""}</button>'
+    return f'<div class="video" data-video="{e(w["path"])}">{a} {b}<div class="vmsg" role="status"></div></div>'
+
+
+def next_box(ws):
+    """다음 편 찾기: 묶음의 마지막 시즌에서 이어 찾는다."""
+    w = next((w for w in reversed(ws) if S.season(w["path"])[0] != float("inf")), ws[-1])
+    r = store.q("select ts from finder where work=?", w["path"])
+    done = f'<button data-nattach>세션 열기</button> <span class="sub">{day(r[0]["ts"])} 에 찾음</span>' if r else ""
+    return f'<div class="video" data-next="{e(w["path"])}"><button data-nfind>다음 편 찾기</button> {done}<div class="vmsg" role="status"></div></div>'
+
+
 # ---------- 화면 ----------
 def home(q):
     store.refresh()
@@ -127,13 +158,15 @@ def home(q):
         rows = "".join(
             f'<li><a href="/w/{w["id"]}">{e(w["path"].partition("/")[2].replace("_", " ") or "보기")}</a><span class="sub">{day(w["made"])}</span>'
             f'<span class="num">{w["nlines"]:,}줄</span><span class="num">아는 비율 {w["cover"]:.0%}<span class="bar"><i style="width:{w["cover"]:.0%}"></i></span></span>'
-            f'<label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label></li>' for w in ws)
+            f'<label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label>{video_box(w)}</li>' for w in ws)
         head = e(t["ko"]) or zh(k.replace("_", " "))
         out.append(f'<section class="show"><h2>{head}</h2>' + (f'<p class="orig">{zh(k.replace("_", " "))}</p>' if t["ko"] else "")
                    + (f'<p>{e(t["desc"])}</p>' if t["desc"] else "")
-                   + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul></section>')
+                   + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul>{next_box(ws)}</section>')
+    total = sum(video.size(os.path.join(S.ROOT, w["path"])) for _, ws in gs for w in ws)
     return page("중국어 드라마 공부", f'<h1>작품 {len(gs)}개, {sum(len(ws) for _, ws in gs)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. 최근에 만든 작품이 위에 있습니다. '
-                f'<b>아는 비율</b>은 대사에서 아는 단어가 차지하는 몫이고, 높을수록 보기 쉽습니다.</p>{seed_box()}{"".join(out)}', here="/")
+                f'<b>아는 비율</b>은 대사에서 아는 단어가 차지하는 몫이고, 높을수록 보기 쉽습니다.</p><p>영상 파일 <b>{gb(total)}</b>, 디스크 남은 공간 <b>{gb(video.free())}</b>. '
+                f'영상을 지워도 노트·어휘·대본과 아는 단어는 그대로입니다.</p>{seed_box()}{"".join(out)}', here="/")
 
 
 def notes_body(w, fname):
@@ -178,8 +211,7 @@ def work(q, i):
         pg = pager(w["nlines"], off, LINES, tab="script")
         body = f'{pg}<ol class="script">{"".join(line(r) for r in rows)}</ol>{pg}'
     bar = "".join(f'<a href="?tab={t}"{" class=on" if t == tab else ""}>{n}</a>' for t, n in tabs)
-    yt = f' · <a href="{e(w["url"])}" rel="noreferrer" target="_blank">영상</a>' if w["url"].startswith("http") else ""
-    return page(name(w["path"]), f'<p class="crumb"><span id="work">{e(name(w["path"]))}</span> · 만든 날 {day(w["made"])}{yt}</p><div class="tabs">{bar}</div>{body}')
+    return page(name(w["path"]), f'<p class="crumb"><span id="work">{e(name(w["path"]))}</span> · 만든 날 {day(w["made"])}</p>{video_box(w)}<div class="tabs">{bar}</div>{body}')
 
 
 def words(q):
@@ -278,6 +310,30 @@ def post_watched(b):
     return {}
 
 
+def api_video_check(q):
+    return video.check(store, q["path"])
+
+
+def api_video_jobs(q):
+    return video.status()
+
+
+def post_video_delete(b):
+    return video.delete(store, str(b["path"]), b.get("force") is True)
+
+
+def post_video_fetch(b):
+    return video.fetch(store, str(b["path"]))
+
+
+def post_next_find(b):
+    return sessions.launch(store, str(b["path"]), name(str(b["path"])))
+
+
+def post_next_open(b):
+    return sessions.attach(store, str(b["path"]))
+
+
 def post_seed(b):
     for l in open(os.path.join(HERE, "..", "data", "hsk12.txt"), encoding="utf-8"):
         if l.strip() and not l.startswith("#"):
@@ -297,8 +353,11 @@ def post_explain(b):
 
 
 PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search}
-GETS = {"/api/char": api_char, "/api/word": api_word}
-POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain}
+GETS = {"/api/char": api_char, "/api/word": api_word, "/api/video/check": api_video_check, "/api/video/jobs": api_video_jobs}
+POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain,
+         "/api/video/delete": post_video_delete, "/api/video/fetch": post_video_fetch,
+         "/api/next/find": post_next_find, "/api/next/open": post_next_open}
+LOCAL = ("/api/video/", "/api/next/")   # 파일을 지우거나 세션을 여는 일은 이 맥에서만
 STATIC = {"/static/app.js": "text/javascript", "/static/app.css": "text/css"}
 
 
@@ -317,6 +376,9 @@ class H(BaseHTTPRequestHandler):
 
     def js(self, code, obj):
         self.out(code, json.dumps(obj, ensure_ascii=False), "application/json")
+
+    def local(self):
+        return self.client_address[0] == "127.0.0.1" and self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
 
     def guard(self, fn):
         # 다른 웹사이트가 이 주소를 부르지 못하게 (DNS rebinding)
@@ -358,6 +420,8 @@ class H(BaseHTTPRequestHandler):
 
         def go():
             # JSON 만 받는다: 다른 사이트의 form 전송은 이 헤더를 붙일 수 없다
+            if self.path.startswith(LOCAL) and not self.local():
+                return self.js(403, {"error": "이 맥에서 연 화면에서만 할 수 있습니다"})
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json" or self.path not in POSTS:
                 return self.js(400, {"error": "잘못된 요청"})
             self.js(200, POSTS[self.path](json.loads(raw)))

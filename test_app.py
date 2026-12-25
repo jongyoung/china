@@ -1,11 +1,13 @@
 """실행: .venv/bin/python test_app.py   (임시 폴더에 작은 작품 두 편을 만들어 확인한다. 사전은 기존 data/dict.db 사용)"""
-import json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
 os.environ["ZH_ROOT"], os.environ["ZH_DATA"] = TMP, os.path.join(TMP, "data")
 sys.path.insert(0, HERE)
-import corpus, server, store as S  # noqa: E402
+import corpus, server, sessions, store as S, video  # noqa: E402
+
+video.RETRY = (0.01, 0)
 
 
 def srt(lines):
@@ -118,7 +120,115 @@ class T(unittest.TestCase):
         self.assertEqual(server.name("甲/시즌01"), "갑 이야기 · 시즌01")
         self.assertEqual([t["k"] for t in self.s.untitled()], ["乙"])
 
+    def test_video_delete_and_fetch(self):
+        d = os.path.join(TMP, "乙")
+        put = lambda f, t: open(os.path.join(d, f), "w", encoding="utf-8").write(t)
+        url = "https://www.youtube.com/watch?v=abcdefghijk"
+        put("meta.json", json.dumps({"webpage_url": url, "duration": 100, "height": 1080, "title": "제목"}))
+        put("video.mp4", "x" * 500); put("audio.m4a", "x" * 50)
+        text = {f: open(os.path.join(d, f), encoding="utf-8").read() for f in ("zh.srt", "ko.srt", "study_notes.md")}
+
+        def fails(path, body=None):
+            with self.assertRaises(urllib.error.HTTPError) as c:
+                self.call(path, body)
+            self.assertEqual(c.exception.code, 400)
+        chk = "/api/video/check?path=" + urllib.parse.quote("乙")
+        state, height = ["gone"], [1080]
+        old = video.online, video.probe, video.busy, video.command
+        video.online, video.probe, video.busy = lambda u: (state[0], ""), lambda p: (100, height[0]), lambda u: False
+        try:
+            fails("/api/video/delete", {"path": "乙"})                      # 확인 없이는 못 지운다
+            fails("/api/video/check?path=../x")
+            self.assertFalse(json.loads(self.call(chk))["safe"])
+            fails("/api/video/delete", {"path": "乙"})                      # 링크가 없어졌으면 한 번 더 물어야 한다
+            state[0], height[0] = "ok", 440
+            self.assertTrue(json.loads(self.call(chk))["edited"])          # 화면을 잘라낸 영상
+            height[0] = 1080
+            self.assertTrue(json.loads(self.call(chk))["safe"])
+            video.busy = lambda u: True
+            fails("/api/video/delete", {"path": "乙"})                      # 자막 작업 중
+            video.busy = lambda u: False
+            self.assertEqual(json.loads(self.call("/api/video/delete", {"path": "乙"}))["freed"], 550)
+            self.assertFalse(os.path.exists(os.path.join(d, "video.mp4")) or os.path.exists(os.path.join(d, "audio.m4a")))
+            self.assertEqual(text, {f: open(os.path.join(d, f), encoding="utf-8").read() for f in text})
+            r = video.saved(self.s, "乙")
+            self.assertEqual((r["url"], r["title"], r["size"], r["dur"]), (url, "제목", 500, 100))
+            os.remove(os.path.join(d, "meta.json"))
+            self.assertEqual(video.link(self.s, "乙"), url)                 # meta.json 이 없어도 링크가 남는다
+            self.assertIn("data-vfetch", self.call("/"))
+
+            def fetch(cmd):
+                video.command = lambda u, out: ["/bin/sh", "-c", cmd, "sh", out]
+                self.call("/api/video/fetch", {"path": "乙"})
+                for _ in range(100):
+                    j = json.loads(self.call("/api/video/jobs"))["乙"]
+                    if j["state"] in ("done", "fail"):
+                        return j
+                    time.sleep(0.05)
+            j = fetch("echo ERROR: nope >&2; exit 1")
+            self.assertEqual((j["state"], j["error"]), ("fail", "ERROR: nope"))
+            video.probe = lambda p: (50, 1080)
+            self.assertIn("길이가 다릅니다", fetch('echo hi > "$1"')["error"])
+            self.assertFalse(os.path.exists(os.path.join(d, "video.mp4")))
+            video.probe = lambda p: (100, 1080)
+            self.assertEqual(fetch('echo hi > "$1"')["state"], "done")
+            self.assertTrue(os.path.exists(os.path.join(d, "video.mp4")))
+            fails("/api/video/fetch", {"path": "乙"})                       # 이미 있다
+        finally:
+            video.online, video.probe, video.busy, video.command = old
+
+    def test_next_episode_session(self):
+        vid, home = "zyxwvutsrqp", os.path.join(TMP, "home")
+        pd = os.path.join(TMP, "projects", sessions.re.sub(r"[^A-Za-z0-9]", "-", home))
+        os.makedirs(pd); os.makedirs(home)
+
+        def log(sid, tokens, *rows):
+            use = {"type": "assistant", "cwd": home, "message": {"content": [], "usage": {"input_tokens": 1, "cache_read_input_tokens": tokens}}}
+            with open(os.path.join(pd, sid + ".jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(r) for r in (*rows, use)))
+        cmd = {"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "make_subs.sh " + vid}}]}}
+        listed = {"type": "user", "message": {"content": [{"type": "tool_result", "content": vid * 50}]}}
+        log("aaaaaaaa-1", 1000, cmd, listed)
+        log("bbbbbbbb-2", 1000, listed, listed)
+        with open(os.path.join(TMP, "甲/시즌02", "meta.json"), "w") as f:
+            json.dump({"webpage_url": "https://youtu.be/" + vid, "duration": 1}, f)
+        old, calls, live = (sessions.PROJECTS, sessions.HOMES, sessions.run), [], []
+
+        def run(*a, cwd=None):
+            calls.append(a)
+            return 0, json.dumps(live) if a[0] == "agents" else "backgrounded · 0123abcd"
+        sessions.PROJECTS, sessions.HOMES, sessions.run = os.path.join(TMP, "projects"), [home], run
+        go = lambda: (self.s.run("delete from finder"), json.loads(self.call("/api/next/find", {"path": "甲/시즌02"})))[1]
+        try:
+            self.assertEqual(go()["mode"], "resume")
+            self.assertEqual(calls[-1][:3], ("--bg", "--resume", "aaaaaaaa-1"))
+            with self.assertRaises(urllib.error.HTTPError):                 # 두 번 누르기
+                self.call("/api/next/find", {"path": "甲/시즌02"})
+            self.assertIn("data-nattach", self.call("/"))
+            live[:] = [{"sessionId": "aaaaaaaa-1", "pid": 1, "id": "aaaaaaaa", "kind": "background", "status": "busy"}]
+            with self.assertRaises(urllib.error.HTTPError):                 # 일하는 중인 세션은 건드리지 않는다
+                go()
+            self.assertEqual(calls[-1][0], "agents")
+            live[0]["status"] = "idle"
+            go()
+            self.assertEqual(calls[-2], ("stop", "aaaaaaaa"))
+            live.clear()
+            log("aaaaaaaa-1", 300000, cmd)
+            self.assertEqual(go()["mode"], "handover")
+            self.assertIn("handover-bg", calls[-1][-1])
+            os.remove(os.path.join(pd, "aaaaaaaa-1.jsonl"))
+            self.assertEqual(go()["mode"], "new")
+        finally:
+            sessions.PROJECTS, sessions.HOMES, sessions.run = old
+
+    def test_video_edited(self):
+        m = {"webpage_url": "https://x", "duration": 100, "height": 1080}
+        for want, a in ((False, (m, 101, 1080)), (True, (m, 90, 1080)), (True, (m, 100, 440)), (True, ({}, 100, 1080)),
+                        (True, (dict(m, cut_from_s=5), 100, 1080)), (False, (m, 0, 0, 98)), (True, (m, 0, 0, 30)), (True, (m, 0, 0, 160))):
+            self.assertEqual(video.edited(*a), want, a)
+
     def test_refresh_only_when_changed(self):
+        self.s.refresh()
         self.assertEqual(corpus.refresh(TMP, self.s.idxp), 0)
 
 
