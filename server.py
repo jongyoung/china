@@ -128,6 +128,8 @@ def video_box(w):
         b = "<span data-job>받는 중…</span>"
     elif n:
         b = f"<button data-vcheck>영상 지우기 {gb(n)}</button>"
+        if os.path.exists(os.path.join(d, "video.mp4")):
+            a = f"<button data-vplay>▶ 영상 보기</button> {a}"
     elif not url:
         b = '<span class="sub">영상 없음</span>'
     elif video.is_edited(store, w["path"]):
@@ -330,6 +332,10 @@ def post_video_delete(b):
     return video.delete(store, str(b["path"]), b.get("force") is True)
 
 
+def post_video_play(b):
+    return video.play(store, str(b["path"]))
+
+
 def post_video_fetch(b):
     return video.fetch(store, str(b["path"]))
 
@@ -363,9 +369,9 @@ def post_explain(b):
 PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search}
 GETS = {"/api/char": api_char, "/api/word": api_word, "/api/video/check": api_video_check, "/api/video/jobs": api_video_jobs}
 POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain,
-         "/api/video/delete": post_video_delete, "/api/video/fetch": post_video_fetch,
+         "/api/video/delete": post_video_delete, "/api/video/fetch": post_video_fetch, "/api/video/play": post_video_play,
          "/api/next/find": post_next_find, "/api/next/open": post_next_open}
-LOCAL = ("/api/video/", "/api/next/")   # 파일을 지우거나 세션을 여는 일은 이 맥에서만
+LOCAL = ("/api/video/", "/api/next/")   # 파일을 지우거나 영상·세션을 여는 일은 이 맥에서만
 STATIC = {"/static/app.js": "text/javascript", "/static/app.css": "text/css"}
 
 

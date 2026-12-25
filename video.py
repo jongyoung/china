@@ -27,6 +27,23 @@ def size(d):
     return sum(os.path.getsize(p) for p in (os.path.join(d, f) for f in FILES) if os.path.exists(p))
 
 
+def play(store, path):
+    """IINA 로 영상을 연다. IINA 는 영상과 이름이 같은 자막을 저절로 붙이므로 video.ass → study.ass 링크를 만들어 둔다."""
+    d = folder(store, path)
+    p, a = os.path.join(d, "video.mp4"), os.path.join(d, "video.ass")
+    if not os.path.exists(p):
+        raise ValueError("영상 파일이 없습니다")
+    if os.path.exists(os.path.join(d, "study.ass")) and not os.path.lexists(a):
+        try:
+            os.symlink("study.ass", a)
+        except FileExistsError:         # 두 번 누르기
+            pass
+    r = subprocess.run(["open", "-a", "IINA", p], capture_output=True, text=True, errors="replace", timeout=20)
+    if r.returncode:
+        raise RuntimeError("IINA 를 열지 못했습니다: " + r.stderr.strip()[:200])
+    return {"sub": os.path.exists(a)}
+
+
 def free():
     return shutil.disk_usage(S.ROOT).free
 

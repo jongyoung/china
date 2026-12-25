@@ -170,7 +170,7 @@ async function videoCheck(b, box, msg) {
 // 시리즈 전체 지우기: 편마다 확인해서 다시 받을 수 있는 것과 없는 것을 나눠 묻는다
 const vname = b => $("a[href^='/w/']", b.closest("li"))?.textContent || b.dataset.video;
 function deleted(box, d) {
-  $("[data-vcheck]", box)?.remove();
+  $$("[data-vcheck],[data-vplay]", box).forEach(x => x.remove());
   $(".vmsg", box).textContent = `지웠습니다. ${gb(d.freed)} 확보, 남은 공간 ${gb(d.free)}.`;
 }
 async function seriesCheck(b, msg) {
@@ -220,7 +220,7 @@ async function videoJobs() {
     const j = d[box.dataset.video];
     if (j?.state === "wait") x.textContent = "앞의 영상을 다 받으면 시작합니다";
     else if (j?.state === "run") x.textContent = `받는 중 ${gb(j.got)}${j.want ? ` / ${gb(j.want)} (${Math.min(99, Math.floor(j.got / j.want * 100))}%)` : ""}`;
-    else if (j?.state === "done") x.replaceWith("다 받았습니다");
+    else if (j?.state === "done") x.replaceWith(frag("<button data-vplay>▶ 영상 보기</button>"), " 다 받았습니다");
     else {
       x.replaceWith(frag("<button data-vfetch>다시 받기</button>"));
       $(".vmsg", box).textContent = "받지 못했습니다: " + (j?.error || "서버가 다시 켜졌습니다. 다시 누르면 이어서 받습니다");
@@ -243,7 +243,12 @@ document.addEventListener("click", async e => {
     } else if (t.matches("[data-show]")) { document.body.classList.toggle("showknown"); hidebar(); }
     else if (t.matches("[data-seed]")) { await api("/api/seed", {}); location.reload(); }
     else if (t.matches("[data-watched]")) await api("/api/watched", { path: t.dataset.watched, on: t.checked });
-    else if (t.matches("[data-vcheck]")) await videoCheck(t, t.closest("[data-video]"), $(".vmsg", t.closest("[data-video]")));
+    else if (t.matches("[data-vplay]")) {
+      const box = t.closest("[data-video]"), msg = $(".vmsg", box);
+      t.disabled = true; msg.textContent = "IINA 로 여는 중…";
+      const d = await api("/api/video/play", { path: box.dataset.video });
+      t.disabled = false; msg.textContent = d.sub ? "" : "학습 자막(study.ass)이 아직 없어 영상만 열었습니다.";
+    } else if (t.matches("[data-vcheck]")) await videoCheck(t, t.closest("[data-video]"), $(".vmsg", t.closest("[data-video]")));
     else if (t.matches("[data-vcancel]")) t.closest(".vmsg").textContent = "";
     else if (t.matches("[data-vdelete]")) {
       const box = t.closest("[data-video]");

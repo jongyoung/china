@@ -1,5 +1,5 @@
 """실행: .venv/bin/python test_app.py   (임시 폴더에 작은 작품 두 편을 만들어 확인한다. 사전은 기존 data/dict.db 사용)"""
-import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
+import json, os, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -176,6 +176,34 @@ class T(unittest.TestCase):
             fails("/api/video/fetch", {"path": "乙"})                       # 이미 있다
         finally:
             video.online, video.probe, video.busy, video.command = old
+
+    def test_video_play(self):
+        d, calls, old = os.path.join(TMP, "甲/시즌01"), [], video.subprocess.run
+        mp4, ass, a = (os.path.join(d, f) for f in ("video.mp4", "study.ass", "video.ass"))
+        go = lambda **h: json.loads(self.call("/api/video/play", {"path": "甲/시즌01"}, **h))
+        video.subprocess.run = lambda c, **k: calls.append(c) or subprocess.CompletedProcess(c, 0, "", "")
+        try:
+            n = self.call("/").count("data-vplay")
+            with self.assertRaises(urllib.error.HTTPError):                 # 영상이 없다
+                go()
+            open(mp4, "w").write("x")
+            self.assertEqual(self.call("/").count("data-vplay"), n + 1)
+            self.assertEqual(go(), {"sub": False})                          # 자막이 아직 없다
+            open(ass, "w").write("x")
+            for _ in range(2):
+                self.assertEqual(go(), {"sub": True})
+            self.assertEqual(os.readlink(a), "study.ass")
+            self.assertEqual(calls, [["open", "-a", "IINA", mp4]] * 3)
+            with self.assertRaises(urllib.error.HTTPError):                 # 다른 기기·사이트
+                go(Host="evil.example")
+            os.remove(a); open(a, "w").write("내 자막")                       # 직접 둔 파일은 그대로 둔다
+            go()
+            self.assertEqual(open(a).read(), "내 자막")
+        finally:
+            video.subprocess.run = old
+            for p in (mp4, ass, a):
+                if os.path.lexists(p):
+                    os.remove(p)
 
     def test_series_delete_button(self):
         self.assertNotIn("data-scheck", self.call("/"))                     # 지울 영상이 없다
