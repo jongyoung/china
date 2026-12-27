@@ -147,10 +147,12 @@ def series_box(ws):
     return f'<div class="video" data-series><button data-scheck>시리즈 영상 전체 지우기 {len(ns)}편 {gb(sum(ns))}</button><div class="vmsg" role="status"></div></div>'
 
 
-def video_gone(ws):
-    """영상을 지워 하나도 남지 않은 작품인가. 다시 받는 중이면 진행이 보여야 하므로 아니다."""
-    return (not any(video.size(os.path.join(S.ROOT, w["path"])) or video.jobs.get(w["path"], {}).get("state") in ("wait", "run") for w in ws)
-            and any(video.saved(store, w["path"]) for w in ws))
+def folded(ws):
+    """목록에서 제목만 보일 작품인가: 모든 편을 봤거나, 영상을 지워 하나도 남지 않았다. 다시 받는 중이면 진행이 보여야 하므로 아니다."""
+    if any(video.jobs.get(w["path"], {}).get("state") in ("wait", "run") for w in ws):
+        return False
+    return (all(w["watched"] for w in ws)
+            or not any(video.size(os.path.join(S.ROOT, w["path"])) for w in ws) and any(video.saved(store, w["path"]) for w in ws))
 
 
 def next_box(ws):
@@ -176,8 +178,7 @@ def home(q):
             f'<span class="num">{w["nlines"]:,}줄</span><span class="num">아는 비율 {w["cover"]:.0%}<span class="bar"><i style="width:{w["cover"]:.0%}"></i></span></span>'
             f'<label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label>{video_box(w)}</li>' for w in ws)
         head = e(t["ko"]) or zh(k.replace("_", " "))
-        gone = video_gone(ws)
-        out.append(f'<section class="show"><details{"" if gone else " open"}><summary><h2>{head}</h2>{" <span class=sub>영상 지움</span>" if gone else ""}</summary>' + (f'<p class="orig">{zh(k.replace("_", " "))}</p>' if t["ko"] else "")
+        out.append(f'<section class="show"><details{"" if folded(ws) else " open"}><summary><h2>{head}</h2></summary>' + (f'<p class="orig">{zh(k.replace("_", " "))}</p>' if t["ko"] else "")
                    + (f'<p>{e(t["desc"])}</p>' if t["desc"] else "")
                    + f'<p class="sub">만든 날 {made}{f" · {len(ws)}편" if len(ws) > 1 else ""}</p><ul>{rows}</ul>{series_box(ws)}{next_box(ws)}</details></section>')
     total = sum(video.size(os.path.join(S.ROOT, w["path"])) for _, ws in gs for w in ws)
