@@ -205,6 +205,28 @@ class T(unittest.TestCase):
                 if os.path.lexists(p):
                     os.remove(p)
 
+    def test_deleted_shows_are_folded(self):
+        ws, p = dict(self.s.groups())["甲"], os.path.join(TMP, "甲/시즌02/video.mp4")
+        add = lambda w: self.s.run("insert or replace into video values(?,?,?,?,?,?,?,?)", w, "", "", 0, 1, 0, "ok", 0)
+        self.assertFalse(server.video_gone(ws))                             # 영상이 없어도 지운 적이 없으면 펼친다
+        n = self.call("/").count("<details open>")
+        try:
+            add("甲/시즌01")
+            self.assertTrue(server.video_gone(ws))
+            h = self.call("/")
+            self.assertEqual((h.count("<details open>"), h.count("<details>")), (n - 1, 1))
+            video.jobs["甲/시즌01"] = {"state": "run", "want": 0, "error": ""}
+            self.assertFalse(server.video_gone(ws))                         # 다시 받는 중
+            video.jobs.pop("甲/시즌01")
+            with open(p, "w") as f:
+                f.write("x")
+            self.assertFalse(server.video_gone(ws))                         # 한 편이라도 남아 있으면 펼친다
+        finally:
+            video.jobs.pop("甲/시즌01", None)
+            self.s.run("delete from video where work=?", "甲/시즌01")
+            if os.path.exists(p):
+                os.remove(p)
+
     def test_series_delete_button(self):
         self.assertNotIn("data-scheck", self.call("/"))                     # 지울 영상이 없다
         ps = [os.path.join(TMP, p, "video.mp4") for p in ("甲/시즌01", "甲/시즌02", "乙")]

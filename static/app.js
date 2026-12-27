@@ -232,7 +232,10 @@ videoJobs();
 
 document.addEventListener("click", async e => {
   const t = e.target, i = t.closest(".zh i");
-  if (i) return clickChar(i);
+  if (i) {
+    if (i.closest("summary")) e.preventDefault();   // 제목의 글자를 눌러도 접히지 않게
+    return clickChar(i);
+  }
   const label = t.textContent;
   try {
     if (t.matches("[data-x]")) hideCard();
