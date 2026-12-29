@@ -40,3 +40,4 @@ ul,ol{padding-left:1.4rem}li{margin:.3rem 0}li>ul{list-style:none;padding-left:.
 .show ul{list-style:none;margin:.6rem 0 0;padding:0}.show li{display:grid;grid-template-columns:minmax(0,1fr) 6.5rem 5.5rem 8rem 4.5rem;gap:.2rem .8rem;align-items:center;margin:0;padding:.4rem 0;border-top:1px solid var(--line);font-size:.92rem}.show .bar{display:block;width:100%}
 @media(max-width:640px){.show li{grid-template-columns:1fr auto auto}.show li>a{grid-column:1/3}.show li>label{grid-column:3;grid-row:1}}
 .video{font-size:.85rem}.vmsg p{margin:.3rem 0}.warn{color:var(--accent)}.show li .video{grid-column:1/-1}
+.lv{color:var(--sub);font-size:.74rem;line-height:1.5;margin:.15rem 0}.lv b{display:inline-block;padding:0 .35rem;border:1px solid currentColor;border-radius:4px}.lv .t1{color:var(--accent)}.lv .t2{color:var(--py)}.lv .t4{color:var(--ok)}#card .lv{font-size:.85rem}.tabs.lvs{margin-bottom:.4rem}

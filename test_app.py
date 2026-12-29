@@ -1,4 +1,4 @@
-"""실행: .venv/bin/python test_app.py   (임시 폴더에 작은 작품 두 편을 만들어 확인한다. 사전은 기존 data/dict.db 사용)"""
+"""실행: .venv/bin/python test_app.py   (임시 폴더에 작은 작품 두 편을 만들어 확인한다. 사전은 기존 data/dict.db·level.db 사용)"""
 import json, os, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,7 +28,8 @@ class T(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.makedirs(os.path.join(TMP, "data"))
-        os.symlink(os.path.join(HERE, "data", "dict.db"), os.path.join(TMP, "data", "dict.db"))
+        for f in ("dict.db", "level.db"):
+            os.symlink(os.path.join(HERE, "data", f), os.path.join(TMP, "data", f))
         work("甲/시즌01", ["完成任务", "任务失败了", "他接任务"], ["임무 완수", "임무 실패", "임무를 받다"], NOTE)
         work("乙", ["新任务来了", "连接系统"], ["새 임무다", "시스템 연결"], NOTE)
         work("甲/시즌02", ["你好"], ["안녕"])
@@ -63,6 +64,26 @@ class T(unittest.TestCase):
         self.assertEqual(self.s.sino("连接")[1], "연접")                    # 두음법칙
         self.assertEqual([self.s.sino(c)[1] for c in "了你务行里"], ["료", "니", "무", "행", "리"])
         self.assertIn("맑을 청", self.s.hun_line("清"))                    # 이체자 淸
+
+    def test_levels(self):
+        lv = lambda w: (self.s.level(w)["name"], self.s.level(w)["text"])
+        self.assertEqual(lv("你好")[0], "필수")
+        self.assertEqual(lv("一点")[0], "필수")                             # 목록에는 一点儿
+        self.assertEqual(lv("妈")[0], "필수")                               # 목록에는 妈妈
+        self.assertEqual(lv("哀悼")[0], "심화")
+        self.assertIn("중학", lv("哀悼")[1])
+        self.assertEqual([self.s.level(w)["hsk"] for w in ("你好", "虫洞")], ["1", "급외"])
+        self.assertEqual(lv("虫洞"), ("목록 밖", "글자는 모두 초등"))
+        self.assertEqual([self.s.char_level(c)["name"] for c in "爱蔼魑"], ["초등", "중학", "상용 밖"])
+        self.assertEqual(self.s.one("select count(*) from l.cl where school=1"), 2500)
+        self.assertEqual(self.s.one("select count(*) from l.cl where school=2"), 1000)
+        self.assertEqual(self.s.one("select count(*) from l.cl where hsk<9"), 3088)
+        every = [self.s.new_words(None, 99, 0, k)[0] for k in range(6)]      # 수준별로 나눈 것을 합치면 전체
+        self.assertEqual(sorted(every[0]), sorted(sum(every[1:], [])))
+        for k in range(1, 6):
+            self.assertTrue(all(self.s.level(w)["t"] == k for w in every[k]))
+            self.assertIn("<main>", self.call(f"/words?lv={k}"))
+        self.assertIn("필수", self.call(f"/w/{self.ids['乙']}?tab=new&lv=1"))
 
     def test_nth(self):
         a, b = self.ids["甲/시즌01"], self.ids["乙"]

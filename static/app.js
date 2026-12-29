@@ -40,6 +40,7 @@ const zh = (s, w) => `<span class="zh" lang="zh-CN"${w ? ` data-w="${esc(w)}"` :
 // 아는 단어
 const kbtn = on => `<button class="k${on ? " on" : ""}" data-k aria-pressed="${!!on}">${on ? "✓ 아는 단어" : "알아요"}</button>`;
 const badge = x => x.kr && [...x.w].length > 1 ? '<span class="kr" title="한국어에서도 쓰는 한자어">韓</span>' : "";
+const level = v => `<div class="lv"><b class="t${v.t}">${v.name}</b> ${v.text}</div>`;
 function mark(w, on) {
   for (const r of $$("[data-word],[data-kw]")) {
     if ((r.dataset.word || r.dataset.kw) !== w) continue;
@@ -58,28 +59,31 @@ function hidebar() {
 $$("table.words tbody tr").forEach(r => { r.insertCell().append(frag(kbtn(r.classList.contains("known")))); });
 $$("table.words thead tr").forEach(r => r.append(document.createElement("th")));
 
-// 학습 노트의 단어 표에 한자음·전체 횟수·‘알아요’를 붙인다 (corpus.py 의 clean 과 같은 규칙)
+// 학습 노트의 단어 표에 수준·한자음·전체 횟수·‘알아요’를 붙인다 (corpus.py 의 clean 과 같은 규칙)
 const wordOf = s => [...s.replace(/[（(].*?[）)]/g, "").split(/[/／、,，]/)[0]].filter(c => HZ.test(c)).join("");
 async function notes() {
   const rows = [];
   for (const t of $$(".notes table")) {
     const h = $$("th", t).map(x => x.textContent.trim());
     if (!["한자", "단어", "표현"].includes(h[0])) continue;
-    const sino = h.includes("한자음");
+    const sino = h.includes("한자음"), hk = h.findIndex(x => x.startsWith("HSK"));   // 노트의 HSK 는 추정치라 공식 급수로 바꾼다
+    if (hk >= 0) $$("th", t)[hk].textContent = "HSK";
     $("thead tr", t).append(frag(`${sino ? "" : "<th>한자음</th>"}<th>전체 횟수</th><th></th>`));
     for (const r of $$("tbody tr", t)) {
       const w = wordOf(r.cells[0].textContent);
       if (w) { $$("[data-w]", r.cells[0]).forEach(x => { x.dataset.w = w; }); r.dataset.word = w; }
-      rows.push([r, w, sino]);
+      rows.push([r, w, sino, hk]);
     }
   }
   hidebar();
   if (!rows.length) return;
   const d = await api("/api/counts", { words: [...new Set(rows.map(r => r[1]).filter(Boolean))] });
-  for (const [r, w, sino] of rows) {
+  for (const [r, w, sino, hk] of rows) {
     const x = d[w];
+    if (x && hk >= 0 && r.cells[hk]) r.cells[hk].textContent = x.lv.hsk;
     r.append(frag((sino ? "" : `<td>${x ? esc(x.sino) + badge(x) : ""}</td>`)
       + (x ? `<td class="num">${num(x.n)}<div class="sub">${x.works}편</div></td><td>${kbtn(x.known)}</td>` : "<td></td><td></td>")));
+    if (x && (x.lv.t < 5 || !r.closest("table").querySelector("th")?.textContent.includes("표현"))) r.cells[0].append(frag(level(x.lv)));
     r.classList.toggle("known", !!x?.known);
   }
   hidebar();
@@ -93,8 +97,9 @@ function wordHtml(d) {
   const ai = d.ai ? (d.ai.ko && d.src !== "AI" ? `<p>${esc(d.ai.ko)}</p>` : "") + (d.ai.note ? `<p class="sub">${esc(d.ai.note)}</p>` : "") : aiBtn("word", d.w);
   const ex = d.examples.map(x => `<li data-work="${x.work}" data-n="${x.n}">${zh(x.zh)}<br>${esc(x.ko)} <a class="t" href="/w/${x.work}?tab=script&n=${x.n}#n${x.n}">${esc(x.name)} ${x.t}</a></li>`).join("");
   return `<section class="w" data-kw="${esc(d.w)}">${zh(d.w, d.w)} <span class="py">${esc(d.py)}</span> ${kbtn(d.known)}
+  ${level(d.lv)}
   <p><b>${esc(d.sino)}</b>${d.trad !== d.w ? ` <span class="sub">${esc(d.trad)}</span>` : ""}${badge(d)} — ${esc(d.ko)}${d.src && d.src !== "영어 사전" ? ` <span class="sub">(${esc(d.src)})</span>` : ""}</p>
-  ${ai}<p class="sub">${d.chars.map(c => `${c.c} ${esc(c.ko)}`).join(" + ")}</p>
+  ${ai}<p class="sub">${d.chars.map(c => `${c.c} ${esc(c.ko)} (${c.lv})`).join(" + ")}</p>
   <p class="seen">이 단어는 전체 자막에 <b>${num(d.n)}번</b>, ${d.works}편에 나옵니다.${d.rank ? ` 단어 빈도 ${num(d.rank)}위.` : ""}${d.raw ? `<br><span class="sub">다른 말 속에 든 것까지 ${num(d.raw)}번</span>` : ""}</p>
   ${ex ? `<details><summary>다른 예문</summary><ul>${ex}</ul><a href="/search?q=${encodeURIComponent(d.w)}">모두 보기</a></details>` : ""}</section>`;
 }
@@ -106,6 +111,7 @@ function charHtml(d) {
   const more = kw.length ? [] : d.kr_words.slice(0, 8);   // 사전에서 기계로 뽑은 목록은 풀이가 없을 때만
   const etym = [d.radical && `부수 ${esc(d.radical)}${d.radical_ko ? ` (${esc(d.radical_ko)})` : ""}`, `${d.strokes}획`, d.etype].filter(Boolean).join(" · ");
   return `<section><span class="big" lang="zh-CN">${d.c}</span>${trad} <span class="py">${esc(d.pinyin)}</span>
+  ${level(d.lv)}
   <p class="seen">이 글자를 찾아본 것은 <b>${s.times}번째</b>${s.prev ? ` (지난번 ${ago(s.prev)})` : ""}
   ${n ? `<br>이 작품에서 <b>${num(n.here)}번째</b> 등장 (모두 ${num(n.in_work)}번)${n.cum !== n.here ? `<br>봤음 표시한 작품까지 합쳐 <b>${num(n.cum)}번째</b> 만남` : ""}` : ""}
   <br>전체 자막에 ${num(d.n)}번, ${d.works}편${d.rank ? ` · 글자 빈도 ${num(d.rank)}위` : ""}</p>

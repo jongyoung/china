@@ -109,6 +109,20 @@ def line(r, title=False):
             f'<div class="py">{e(r["py"])}</div><div class="ko">{e(r["ko"])}</div></li>')
 
 
+def level(v):
+    return f'<div class="lv"><b class="t{v["t"]}">{v["name"]}</b> {v["text"]}</div>'
+
+
+def level_bar(lv, **kw):
+    """수준별로 골라 보기."""
+    links = "".join(f'<a href="?{e(urlencode(dict(kw, lv=k)))}"{" class=on" if k == lv else ""}>{t}</a>' for k, t in {0: "전체", **S.TIERS}.items())
+    return (f'<div class="tabs lvs">{links}</div><details class="sub"><summary>수준은 이렇게 나눕니다</summary><ul>'
+            '<li><b>필수</b> — HSK 1~4급이거나 중국 초등 1~2학년 단어. 먼저 외울 것</li><li><b>중요</b> — HSK 5~6급이거나 초등 3~6학년 단어</li>'
+            f'<li><b>심화</b> — HSK 7~9급이거나 중학 단어. 급하지 않음</li><li><b>드라마말</b> — 공식 목록에는 없지만 전체 자막 빈도 {S.DRAMA:,}위 안. 드라마를 보려면 필요</li>'
+            '<li><b>목록 밖</b> — 어느 목록에도 없고 자주 나오지도 않음. 짧은 말이 붙은 것도 많음</li></ul>'
+            '<p>학교 단계는 중국 《의무교육 상용어휘표(초안)》, 급수는 HSK 2025년 대강 기준입니다.</p></details>')
+
+
 def word_table(words, work=None):
     known = store.known()
     out = []
@@ -121,7 +135,7 @@ def word_table(words, work=None):
             sample = f'<div data-work="{x["work"]}" data-n="{x["n"]}">{zh(x["zh"], x["toks"])}</div><div class="ko">{e(x["ko"])}</div>'
         here = f'<td class="num">{store.here(w, work):,}</td>' if work else ""
         kr = '<span class="kr" title="한국어에서도 쓰는 한자어">韓</span>' if b["kr"] and len(w) > 1 else ""
-        out.append(f'<tr data-word="{e(w)}"{" class=known" if b["known"] else ""}><td>{zh(w, w)}<div class="py">{e(b["py"])}</div></td>'
+        out.append(f'<tr data-word="{e(w)}"{" class=known" if b["known"] else ""}><td>{zh(w, w)}<div class="py">{e(b["py"])}</div>{level(b["lv"])}</td>'
                    f'<td>{e(b["sino"])}{kr}<div class="sub">{e(b["trad"]) if b["trad"] != w else ""}</div></td>'
                    f'<td{" class=en" if b["src"] == "영어 사전" else ""}>{e(b["ko"])}</td>{here}'
                    f'<td class="num">{b["n"]:,}<div class="sub">{b["works"]}편</div></td><td class="ex">{sample}</td></tr>')
@@ -223,7 +237,7 @@ def home(q):
 def notes_body(w, fname):
     t = open(os.path.join(S.ROOT, w["path"], fname), encoding="utf-8").read()
     if fname.endswith(".md"):
-        t = subs.notes_html(t.replace("<br>", " "), w["title"])
+        t = subs.notes_html(t.replace("<br>", " ").replace("HSK 급수는 추정치입니다.", "HSK 급수는 2025년 대강 기준입니다."), w["title"])
     b = re.search(r"<main>(.*)</main>", t, re.S)[1]
     b = re.sub(r'<span class="zh" lang="zh-CN">([^<]+)</span>', lambda m: zh(html.unescape(m[1])), b)
     starts = {}
@@ -252,9 +266,10 @@ def work(q, i):
     if tab in has:
         body = '<p class="tools" id="hidebar"></p>' + notes_body(w, has[tab])
     elif tab == "new":
-        ws, total = store.new_words(i, PAGE, off)
+        lv = num(q, "lv")
+        ws, total = store.new_words(i, PAGE, off, lv)
         body = (f"<p>이 편에 나오는 모르는 단어 <b>{total:,}개</b>, 전체 자막에서 자주 쓰이는 순입니다. 위에서부터 익히면 다른 편에도 바로 도움이 됩니다.</p>"
-                + seed_box() + word_table(ws, i) + pager(total, off, PAGE, tab="new"))
+                + seed_box() + level_bar(lv, tab="new") + word_table(ws, i) + pager(total, off, PAGE, tab="new", lv=lv))
     else:
         if "n" in q:
             off = num(q, "n") // LINES * LINES
@@ -267,9 +282,10 @@ def work(q, i):
 
 def words(q):
     off = num(q, "off")
-    ws, total = store.new_words(None, PAGE, off)
+    lv = num(q, "lv")
+    ws, total = store.new_words(None, PAGE, off, lv)
     return page("모르는 단어", f"<h1>모르는 단어</h1><p>전체 자막에서 자주 나오는 순 {total:,}개. 아는 것을 표시하면 모든 편에서 빠집니다.</p>"
-                + seed_box() + word_table(ws) + pager(total, off, PAGE), here="/words")
+                + seed_box() + level_bar(lv) + word_table(ws) + pager(total, off, PAGE, lv=lv), here="/words")
 
 
 def known(q):

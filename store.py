@@ -1,4 +1,4 @@
-"""데이터 접근. dict.db·index.db 는 언제든 다시 만들 수 있고, user.db(아는 단어·조회 기록·AI 풀이)만 원본이다."""
+"""데이터 접근. dict.db·level.db·index.db 는 언제든 다시 만들 수 있고, user.db(아는 단어·조회 기록·AI 풀이)만 원본이다."""
 import collections, datetime, glob, json, os, re, sqlite3, threading, time
 
 import corpus, dicts
@@ -20,6 +20,14 @@ create table if not exists ai(kind text, k text, body text, model text, ts real,
 RAD = dict(zip("扌氵亻忄讠饣钅纟艹辶犭礻衤刂灬攵爫罒冫丬⺮疒宀冖彳彡勹囗廴夂卩亠厂广阝⺼",
                "手水人心言食金糸艸辵犬示衣刀火攴爪网冰爿竹疒宀冖彳彡勹囗廴夂卩亠厂广阜肉"))
 
+SCHOOL = {1: "초등 1~2학년", 2: "초등 3~4학년", 3: "초등 5~6학년", 4: "중학"}
+TIERS = {1: "필수", 2: "중요", 3: "심화", 4: "드라마말", 5: "목록 밖"}
+DRAMA = 1000   # 공식 목록에 없어도 전체 빈도가 이 안이면 '드라마말'
+
+
+def hsk_name(h):
+    return "HSK\u00a07~9급" if h == 7 else f"HSK\u00a0{h}급"   # 줄이 가운데서 안 끊기게
+
 
 def season(path):
     """시즌 번호순 (01 → 01_빠진부분 → 01.5 → 02), 번호 없는 것은 맨 뒤."""
@@ -34,6 +42,9 @@ class Store:
         self.loc, self.lock = threading.local(), threading.Lock()
         if not os.path.exists(self.dictp):
             dicts.build(self.dictp, os.path.join(DATA, "src"))
+        self.levelp = os.path.join(DATA, "level.db")
+        if not os.path.exists(self.levelp):
+            dicts.build_levels(self.levelp, os.path.join(DATA, "src"))
         db = sqlite3.connect(self.userp)
         db.executescript(USER); db.close()
         self.backup()
@@ -58,6 +69,7 @@ class Store:
             c.execute("pragma journal_mode=wal")
             c.execute("attach ? as d", (self.dictp,))
             c.execute("attach ? as x", (self.idxp,))
+            c.execute("attach ? as l", (self.levelp,))
             c.row_factory = sqlite3.Row
         return c
 
@@ -82,6 +94,30 @@ class Store:
                 self.text = {k: "\n".join(v) for k, v in t.items()}
                 self.rank = {r["w"]: i for i, r in enumerate(self.q("select w from x.wc group by w order by sum(n) desc"), 1)}
                 self.crank = {r["c"]: i for i, r in enumerate(self.q("select c from x.cc group by c order by sum(n) desc"), 1)}
+
+                self.drama = {r["w"] for r in self.q("select distinct s w from d.ce where substr(py,1,1)=lower(substr(py,1,1)) and s not in (select w from l.wl)")
+                              if self.rank.get(r["w"], DRAMA + 1) <= DRAMA}
+
+    # ---------- 수준 ----------
+    def char_level(self, c):
+        """{t: 1 초등 · 2 중학 · 9 밖, text}"""
+        r = self.q("select school,hsk from l.cl where c=?", c)
+        s, h = (r[0]["school"], r[0]["hsk"]) if r else (9, 9)
+        return {"t": s, "name": {1: "초등", 2: "중학"}.get(s, "상용 밖"),
+                "text": {1: "초등 상용자 2,500자", 2: "중학 상용자 1,000자"}.get(s, "학교 상용자 3,500자 밖") + (f" · {hsk_name(h)} 글자" if h < 9 else " · HSK 글자 밖")}
+
+    def level(self, w):
+        """단어 수준. 공식 목록에 없으면 어떤 글자로 된 말인지 알려 준다."""
+        r, h = self.q("select * from l.wl where w=?", w), 9
+        if r:
+            h = r[0]["hsk"]
+            t = r[0]["tier"]
+            text = " · ".join(x for x in (SCHOOL.get(r[0]["school"]), hsk_name(h) if h < 9 else "") if x)
+        else:
+            t = 4 if w in self.drama else 5
+            worst = max((self.char_level(c)["t"] for c in re.findall(HZ, w)), default=9)
+            text = {1: "글자는 모두 초등", 2: "중학 글자 포함"}.get(worst, "상용 밖 글자 포함")
+        return {"t": t, "name": TIERS[t], "text": text, "hsk": {7: "7~9", 9: "급외"}.get(h, str(h))}
 
     # ---------- 작품 ----------
     def works(self):
@@ -225,15 +261,19 @@ class Store:
         """목록 한 줄에 필요한 것."""
         t, r, kr = self.sino(w, self.entries(w))
         m, src = self.meaning(w)
-        return dict(w=w, py=self.pinyin(w), trad=t, sino=r, kr=kr, ko=m, src=src, known=w in known, rank=self.rank.get(w), **self.count(w))
+        return dict(w=w, py=self.pinyin(w), trad=t, sino=r, kr=kr, ko=m, src=src, known=w in known, rank=self.rank.get(w), lv=self.level(w), **self.count(w))
 
     # ---------- 목록 ----------
-    def new_words(self, work, limit, offset):
-        """모르는 단어를 전체 자막에서 자주 나오는 순으로. 사전·노트에 없는 것(인명·토막)은 뺀다."""
+    def new_words(self, work, limit, offset, lv=0):
+        """모르는 단어를 전체 자막에서 자주 나오는 순으로. 사전·노트에 없는 것(인명·토막)은 뺀다. lv 를 주면 그 수준만."""
         flt = """ and w not in (select w from known) and (w in (select s from d.ce where py<>'' and substr(py,1,1)=lower(substr(py,1,1)))
                   or w in (select w from x.notes)) and w not in (select k from ai where kind='word' and body like '{"ko": "",%')"""
         if work:
             flt += " and w in (select w from x.wc where work=%d)" % work
+        if lv in (1, 2, 3):
+            flt += " and w in (select w from l.wl where tier=%d)" % lv
+        elif lv in (4, 5):
+            flt += " and w not in (select w from l.wl) and w %s in (%s)" % ("" if lv == 4 else "not", ",".join("'%s'" % w for w in self.drama if re.fullmatch(HZ + "+", w)))
         total = self.one("select count(*) from (select w from x.wc where 1" + flt + " group by w)")
         rows = self.q("select w from x.wc where 1" + flt + " group by w order by sum(n) desc, w limit ? offset ?", limit, offset)
         return [r["w"] for r in rows], total
@@ -298,7 +338,7 @@ class Store:
         d["etype"] = {"pictophonetic": "형성자 (뜻 부분 + 소리 부분)", "ideographic": "회의자 (뜻을 모은 글자)", "pictographic": "상형자 (모양을 본뜬 글자)"}.get(e.get("type"), "")
         d["hint"] = e.get("hint", "")
         s = self.q("select sum(n) s,count(*) c from x.cc where c=?", c)[0]
-        d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), ai=self.ai_get("char", c))
+        d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), lv=self.char_level(c), ai=self.ai_get("char", c))
         # 드라마에 나온, 이 글자가 든 단어
         rows = self.q("select w,sum(n) s from x.wc where w like ? and length(w)>1 and (w in (select s from d.ce) or w in (select w from x.notes)) "
                       "group by w order by s desc limit 10", f"%{c}%")
@@ -322,7 +362,7 @@ class Store:
         for c in dict.fromkeys(re.findall(HZ, w)):
             a = self.ai_get("char", c)
             h = [x for f in self.forms(c) for x in self.huneum(f)]
-            d["chars"].append({"c": c, "ko": (a or {}).get("hun") or (h[0]["hun"].split(",")[0] or h[0]["eum"] if h else "")})
+            d["chars"].append({"c": c, "lv": self.char_level(c)["name"], "ko": (a or {}).get("hun") or (h[0]["hun"].split(",")[0] or h[0]["eum"] if h else "")})
         d["examples"] = self.example(w, skip=(work, n), limit=5)
         raw = sum(t.count(w) for t in self.text.values())
         d["raw"] = raw if raw > d["n"] else None
