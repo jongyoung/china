@@ -16,6 +16,7 @@ VOCAB = "어휘_문장구조.md"
 e = html.escape
 store = None
 ai_lock = threading.Lock()
+lit_cv, lit_todo = threading.Condition(), set()   # 직역을 다시 맞출 단어 (None = 전부)
 tried = set()
 
 
@@ -38,6 +39,38 @@ def make_titles():
                 except Exception:
                     traceback.print_exc()
         threading.Thread(target=go, daemon=True).start()
+
+
+def relit(w=None):
+    """'알아요'가 바뀐 단어가 나오는 편의 직역(ko_literal.srt·study.ass)을 뒤에서 다시 맞춘다."""
+    with lit_cv:
+        lit_todo.add(w)
+        lit_cv.notify()
+
+
+def relit_once():
+    """쌓인 것을 한 번에 처리한다. 연달아 누르면 묶인다."""
+    with lit_cv:
+        while not lit_todo:
+            lit_cv.wait()
+        ws = set(lit_todo)
+        lit_todo.clear()
+    known = store.known()
+    for r in store.q("select id,path from x.works order by made desc"):
+        t = store.text.get(r["id"], "")
+        if None in ws or any(w in t for w in ws):
+            try:
+                subs.apply_known(os.path.join(S.ROOT, r["path"]), known)
+            except Exception:
+                traceback.print_exc()
+
+
+def relit_loop():
+    while True:
+        try:
+            relit_once()
+        except Exception:
+            traceback.print_exc()
 
 
 def day(t):
@@ -317,6 +350,7 @@ def post_known(b):
         store.run("insert or ignore into known values(?,?,?)", w, time.time(), str(b.get("work") or ""))
     else:
         store.run("delete from known where w=?", w)
+    relit(w)
     return {"known": len(store.known())}
 
 
@@ -360,6 +394,7 @@ def post_seed(b):
     for l in open(os.path.join(HERE, "..", "data", "hsk12.txt"), encoding="utf-8"):
         if l.strip() and not l.startswith("#"):
             store.run("insert or ignore into known values(?,0,'hsk12')", l.strip())
+    relit()
     return {"known": len(store.known())}
 
 
@@ -459,6 +494,8 @@ def main():
     store.refresh()
     srv = ThreadingHTTPServer((HOST, PORT), H)
     srv.daemon_threads = True
+    relit()   # 꺼져 있던 동안 새로 생긴 편까지 맞춘다
+    threading.Thread(target=relit_loop, daemon=True).start()
     print(f"http://{HOST}:{PORT}  (끝내기 Ctrl+C)", flush=True)
     try:
         srv.serve_forever()

@@ -84,6 +84,33 @@ class T(unittest.TestCase):
         self.call("/api/known", {"w": "任务", "on": False})
         self.assertIn("任务", self.s.new_words(b, 99, 0)[0])
 
+    def test_known_word_in_literal_line(self):
+        k = server.subs.keep_known
+        self.assertEqual(k("叮绑定成功", "叮 방정(연동하다) 성공", {"绑定"}), "叮 绑定 성공")
+        self.assertEqual(k("你说了算", "你 설(말하다) 了 산(치다)", {"你说了算"}), "你说了算")
+        self.assertEqual(k("他害怕", "他 해파(무서워하다)", {"害"}), "他 해파(무서워하다)")     # 다른 단어의 일부
+        self.assertEqual(k("陆总放心", "육 대표 방심(안심하다)", {"放心"}), "육 대표 放心")       # 글자 수가 안 맞는 줄
+        self.assertEqual(k("陆总想象印象", "육 대표님은 인상", {"印象"}), "육 대표님은 印象")
+        d = os.path.join(TMP, "乙")
+        lit, ass, base = (os.path.join(d, f) for f in ("ko_literal.srt", "study.ass", "ko_literal.base.srt"))
+        read = lambda p: open(p, encoding="utf-8-sig").read()
+        with open(lit, "w", encoding="utf-8") as f:
+            f.write(srt(["신 임무 来 了", "연접(연결) 계통(시스템)"]))
+        server.subs.main.__globals__["cmd_ass"](type("A", (), dict(zh=d + "/zh.srt", ko=lit, out=ass, pinyin=None, natural=d + "/ko.srt", hardsub=True)))
+        old = read(lit), read(ass)
+        try:
+            self.call("/api/known", {"w": "系统", "on": True})
+            server.relit_once()
+            self.assertEqual((read(lit), read(ass)), tuple(x.replace("계통(시스템)", "系统") for x in old))
+            self.call("/api/known", {"w": "系统", "on": False})
+            server.relit_once()
+            self.assertEqual((read(lit), read(ass)), old)                   # 취소하면 되돌아온다
+        finally:
+            self.s.run("delete from known where w='系统'")
+            for p in (lit, ass, base):
+                if os.path.exists(p):
+                    os.remove(p)
+
     def test_lookup_count(self):
         self.assertEqual(self.s.touch("char", "败", None, None)["times"], 1)
         self.assertEqual(self.s.touch("char", "败", None, None)["times"], 1)   # 연달아 누른 것은 한 번
