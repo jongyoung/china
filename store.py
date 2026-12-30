@@ -236,6 +236,10 @@ class Store:
     def ai_keys(self, kind):
         return {r["k"] for r in self.q("select k from ai where kind=?", kind)}
 
+    def blank_listed(self):
+        """공식 목록에 있는데 AI 가 토막으로 보고 뜻을 비워 둔 단어. 다시 만든다."""
+        return {r["k"] for r in self.q("select k from ai where kind='word' and body like '{\"ko\": \"\",%' and k in (select w from l.wl)")}
+
     def save_ai(self, kind, k, body, model):
         self.run("insert or replace into ai values(?,?,?,?,?)", kind, k, json.dumps(body, ensure_ascii=False), model, time.time())
 
@@ -267,7 +271,7 @@ class Store:
     def new_words(self, work, limit, offset, lv=0):
         """모르는 단어를 전체 자막에서 자주 나오는 순으로. 사전·노트에 없는 것(인명·토막)은 뺀다. lv 를 주면 그 수준만."""
         flt = """ and w not in (select w from known) and (w in (select s from d.ce where py<>'' and substr(py,1,1)=lower(substr(py,1,1)))
-                  or w in (select w from x.notes)) and w not in (select k from ai where kind='word' and body like '{"ko": "",%')"""
+                  or w in (select w from x.notes)) and (w in (select w from l.wl) or w not in (select k from ai where kind='word' and body like '{"ko": "",%'))"""
         if work:
             flt += " and w in (select w from x.wc where work=%d)" % work
         if lv in (1, 2, 3):
@@ -371,7 +375,7 @@ class Store:
     # ---------- AI 풀이 재료 ----------
     def ai_input(self, kind, k):
         if kind == "word":
-            return {"w": k, "예문": [f"{e['zh']} || {e['ko']}" for e in self.example(k, limit=2)]}
+            return {"w": k, "공식": bool(self.one("select 1 from l.wl where w=?", k)), "예문": [f"{e['zh']} || {e['ko']}" for e in self.example(k, limit=2)]}
         ws = self.q("select w from x.wc where w like ? and w in (select s from d.ce) group by w order by sum(n) desc limit 6", f"%{k}%")
         return {"c": k, "정자": "".join(self.forms(k)), "훈음": "; ".join(x["hun"] for f in self.forms(k) for x in self.huneum(f) if x["hun"]),
                 "단어": [r["w"] for r in ws]}
@@ -384,9 +388,9 @@ class Store:
     def top_chars(self, n):
         return [r["c"] for r in self.q("select c from x.cc group by c order by sum(n) desc limit ?", n)]
 
-    def top_words(self, n):
+    def top_words(self, n, lv=0):
         """뜻이 영어 사전뿐인, 자주 나오는 모르는 단어."""
-        ws, _ = self.new_words(None, n, 0)
+        ws, _ = self.new_words(None, n, 0, lv)
         return [w for w in ws if not self.one("select 1 from x.notes where w=? and ko<>''", w)]
 
     def here(self, w, work):

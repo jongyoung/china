@@ -8,6 +8,7 @@
 ./study.sh             # 브라우저로 열기
 ./study.sh uninstall   # 서비스 해제
 ./study.sh fill --words 2000 --chars 1000   # 한국어 풀이를 자주 나오는 것부터 채우기 (claude 사용)
+./study.sh fill --lv 1 --words 9999 --chars 0   # 필수 단어만 채우기 (2 중요 · 3 심화 · 4 드라마말 · 5 목록 밖)
 .venv/bin/python test_app.py                # 시험
 ```
 

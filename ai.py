@@ -1,6 +1,7 @@
 """한국어 풀이: `claude -p` 로 만들고 user.db 에 저장 (한 번 만든 것은 다시 부르지 않는다).
 
 단독 실행 = 자주 나오는 것부터 미리 채우기:  ./study.sh fill --words 2000 --chars 1000
+필수 단어만:  ./study.sh fill --lv 1 --words 9999 --chars 0
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, time
 
@@ -9,7 +10,7 @@ MODEL = os.environ.get("ZH_STUDY_MODEL", "sonnet")
 WORD = """한국인(중국어 HSK 2급, 한자에 관심 많은 성인)을 위한 중국어 단어 풀이를 써라. 각 항목은 단어와 드라마 자막 예문이다.
 - ko: 뜻. 짧은 한국어 1~3개를 쉼표로 (예문에서의 뜻을 먼저).
 - note: 한 줄(60자 이내). 자주 붙는 말, 어감, 또는 같은 한자의 한국어 단어와 뜻이 다른 점. 쓸 말이 없으면 "".
-- 자막 오류나 토막이라 단어가 아니면 ko 를 "" 로.
+- 자막 오류나 토막이라 단어가 아니면 ko 를 "" 로. 단, "공식" 이 true 면 교육 목록에 실린 단어이니 반드시 ko 를 써라. 예문이 이름이나 다른 단어의 토막이면 예문은 무시하고 사전의 기본 뜻을 쓴다.
 출력은 JSON 하나만: {"items":[{"w":"","ko":"","note":""}]}
 
 """
@@ -65,10 +66,10 @@ def titles(store):
                 store.save_ai("title", it["k"], {"ko": str(it["ko"]), "desc": str(it.get("desc", ""))}, MODEL)
 
 
-def fill(store, words, chars, jobs):
-    plan = [("char", k, 20) for k in [store.top_chars(chars)]] + [("word", k, 60) for k in [store.top_words(words)]]
+def fill(store, words, chars, jobs, lv=0):
+    plan = [("char", k, 20) for k in [store.top_chars(chars)]] + [("word", k, 60) for k in [store.top_words(words, lv)]]
     for kind, keys, size in plan:
-        have = store.ai_keys(kind)
+        have = store.ai_keys(kind) - (store.blank_listed() if kind == "word" else set())
         todo = [k for k in keys if k not in have]
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         print(f"{kind}: {len(keys)}개 중 {len(todo)}개 만들기 ({len(chunks)}묶음)", flush=True)
@@ -93,8 +94,9 @@ if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("--words", type=int, default=2000)
     a.add_argument("--chars", type=int, default=1000)
+    a.add_argument("--lv", type=int, default=0, help="단어 수준: 1 필수 · 2 중요 · 3 심화 · 4 드라마말 · 5 목록 밖 (0 = 전체)")
     a.add_argument("--jobs", type=int, default=4)
     a = a.parse_args()
     s = S.Store()
     s.refresh()
-    fill(s, a.words, a.chars, a.jobs)
+    fill(s, a.words, a.chars, a.jobs, a.lv)

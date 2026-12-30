@@ -85,6 +85,18 @@ class T(unittest.TestCase):
             self.assertIn("<main>", self.call(f"/words?lv={k}"))
         self.assertIn("필수", self.call(f"/w/{self.ids['乙']}?tab=new&lv=1"))
 
+    def test_listed_word_is_never_hidden(self):
+        blank = {"ko": "", "note": ""}
+        try:
+            for w in ("新", "任务失败"):
+                self.s.save_ai("word", w, blank, "test")
+            self.assertEqual(self.s.blank_listed(), {"新"})
+            self.assertTrue(self.s.ai_input("word", "新")["공식"])
+            self.s.save_ai("word", "连接", blank, "test")
+            self.assertIn("连接", self.s.new_words(None, 99, 0)[0])          # 공식 단어는 뜻이 비어도 목록에 남는다
+        finally:
+            self.s.run("delete from ai where kind='word'")
+
     def test_nth(self):
         a, b = self.ids["甲/시즌01"], self.ids["乙"]
         self.assertEqual(self.s.nth("务", a, 2, 3), {"here": 3, "in_work": 3, "cum": 3})
