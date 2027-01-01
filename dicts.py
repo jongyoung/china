@@ -172,7 +172,7 @@ def build(out, srcdir):
         if m and not l.startswith("#"):
             rows.append((m[2], m[1], m[3], m[4]))
     db.executemany("insert into ce values(?,?,?,?)", rows)
-    db.executescript("create index i1 on hun(h); create index i2 on kw(h); create index i3 on kwc(c,f); create index i4 on ce(s);")
+    db.executescript("create index i1 on hun(h); create index i2 on kw(h); create index i3 on kwc(c,f); create index i4 on ce(s); create index i5 on ce(t);")
     db.commit(); db.close()
     os.replace(out + ".tmp", out)
     print(f"사전: 한자 {len(U):,} · 한국 한자어 {len(words):,} · 중국어 {len(rows):,}")

@@ -49,6 +49,8 @@ class Store:
             dicts.build_levels(self.levelp, os.path.join(DATA, "src"))
         db = sqlite3.connect(self.userp)
         db.executescript(USER); db.close()
+        db = sqlite3.connect(self.dictp, timeout=30)
+        db.execute("create index if not exists i5 on ce(t)"); db.close()   # 이 색인이 없던 때 만든 사전
         self.backup()
         self.text = {}
 
@@ -94,7 +96,7 @@ class Store:
                 for r in self.q("select work,zh from x.lines order by work,n"):
                     t[r["work"]].append(r["zh"])
                 self.text = {k: "\n".join(v) for k, v in t.items()}
-                self.rank = {r["w"]: i for i, r in enumerate(self.q("select w from x.wc group by w order by sum(n) desc"), 1)}
+                self.rank = {r["w"]: i for i, r in enumerate(self.q("select w from x.wt order by n desc, w"), 1)}
                 self.crank = {r["c"]: i for i, r in enumerate(self.q("select c from x.cc group by c order by sum(n) desc"), 1)}
 
                 self.drama = {r["w"] for r in self.q("select distinct s w from d.ce where substr(py,1,1)=lower(substr(py,1,1)) and s not in (select w from l.wl)")
@@ -170,9 +172,9 @@ class Store:
     # ---------- 빈도 ----------
     def count(self, w):
         """{n: 전체 횟수, works: 나온 편 수}. 단어로 끊긴 횟수를 세고, 한 단어로 안 끊기는 표현은 글자 그대로 찾는다."""
-        r = self.q("select sum(n) s, count(*) c from x.wc where w=?", w)[0]
-        if r["s"]:
-            return {"n": r["s"], "works": r["c"]}
+        r = self.q("select n,works from x.wt where w=?", w)
+        if r:
+            return dict(r[0])
         ns = [t.count(w) for t in self.text.values()]
         return {"n": sum(ns), "works": sum(1 for n in ns if n)}
 
@@ -288,9 +290,8 @@ class Store:
             flt += " and w in (select w from l.wl where tier=%d)" % lv
         elif lv in (4, 5):
             flt += " and w not in (select w from l.wl) and w %s in (%s)" % ("" if lv == 4 else "not", ",".join("'%s'" % w for w in self.drama if re.fullmatch(HZ + "+", w)))
-        total = self.one("select count(*) from (select w from x.wc where 1" + flt + " group by w)")
-        rows = self.q("select w from x.wc where 1" + flt + " group by w order by sum(n) desc, w limit ? offset ?", limit, offset)
-        return [r["w"] for r in rows], total
+        rows = self.q("select w from x.wt where 1" + flt + " order by n desc, w")   # 개수를 따로 세면 같은 거르기를 두 번 한다
+        return [r["w"] for r in rows[offset:offset + limit]], len(rows)
 
     def example(self, w, work=None, skip=None, limit=1):
         """짧고 번역이 있는 줄을 작품마다 골고루."""
@@ -301,7 +302,10 @@ class Store:
             rows = self.q(f"select l.*, k.title, k.path from x.lines l join x.works k on k.id=l.work where work=? {part}", i)
             rows = [r for r in rows if (r["work"], r["n"]) != skip]
             rows.sort(key=lambda r: (not r["ko"], w not in r["toks"].split("\t"), abs(len(r["zh"]) - 9)))
-            cand.append(rows[:limit])
+            if rows:
+                cand.append(rows[:limit])
+            if len(cand) == limit:   # 작품마다 하나씩이면 다 찼다. 나머지 편은 읽지 않는다
+                break
         for k in range(limit):
             out += [c[k] for c in cand if len(c) > k]
         return [dict(r) for r in out[:limit]]
@@ -355,8 +359,8 @@ class Store:
         d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), lv=self.char_level(c), ai=self.ai_pron("char", c))
         d["prons"] = [hangul.from_pinyin(p, c) for p in d["pinyin"].split(", ") if p]
         # 드라마에 나온, 이 글자가 든 단어
-        rows = self.q("select w,sum(n) s from x.wc where w like ? and length(w)>1 and (w in (select s from d.ce) or w in (select w from x.notes)) "
-                      "group by w order by s desc limit 10", f"%{c}%")
+        rows = self.q("select w from x.wt where w like ? and length(w)>1 and (w in (select s from d.ce) or w in (select w from x.notes)) "
+                      "order by n desc, w limit 10", f"%{c}%")
         known = self.known()
         d["zh_words"] = [self.brief(r["w"], known) for r in rows]
         # 한국 한자어 (같은 소리는 하나만, 중국어 사전에도 있는 표기를 먼저)
@@ -387,7 +391,7 @@ class Store:
     def ai_input(self, kind, k):
         if kind == "word":
             return {"w": k, "공식": bool(self.one("select 1 from l.wl where w=?", k)), "예문": [f"{e['zh']} || {e['ko']}" for e in self.example(k, limit=2)]}
-        ws = self.q("select w from x.wc where w like ? and w in (select s from d.ce) group by w order by sum(n) desc limit 6", f"%{k}%")
+        ws = self.q("select w from x.wt where w like ? and w in (select s from d.ce) order by n desc, w limit 6", f"%{k}%")
         return {"c": k, "정자": "".join(self.forms(k)), "훈음": "; ".join(x["hun"] for f in self.forms(k) for x in self.huneum(f) if x["hun"]),
                 "단어": [r["w"] for r in ws]}
 

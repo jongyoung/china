@@ -59,6 +59,15 @@ class T(unittest.TestCase):
         self.assertEqual(self.s.count("任务"), {"n": 4, "works": 2})
         self.assertEqual(self.s.count("任务失败"), {"n": 1, "works": 1})   # 한 단어로 안 끊기는 표현
 
+    def test_totals(self):
+        """wt 는 늘 wc 의 합과 같고, 예전 색인(wt 없음)이면 채운다."""
+        want = [tuple(r) for r in self.s.q("select w,sum(n),count(*) from x.wc group by w order by w")]
+        got = lambda: [tuple(r) for r in self.s.q("select w,n,works from x.wt order by w")]
+        self.assertEqual(got(), want)
+        self.s.run("delete from x.wt")
+        corpus.refresh(TMP, self.s.idxp)
+        self.assertEqual(got(), want)
+
     def test_hangul(self):
         w = self.ids["甲/시즌01"]
         d = json.loads(self.call("/api/word?w=" + urllib.parse.quote("任务")))

@@ -11,6 +11,7 @@ SCHEMA = """
 create table if not exists works(id integer primary key, path text unique, title text, url text, stamp text, nlines int, dur real, made real);
 create table if not exists lines(work int, n int, start real, zh text, hg text, py text, ko text, toks text, primary key(work,n));
 create table if not exists wc(w text, work int, n int, first int, primary key(w,work)) without rowid;
+create table if not exists wt(w text primary key, n int, works int) without rowid;
 create table if not exists cc(c text, work int, n int, primary key(c,work)) without rowid;
 create table if not exists notes(w text, work int, py text, ko text, primary key(w,work)) without rowid;
 create table if not exists names(w text, work int, ko text, primary key(w,work)) without rowid;
@@ -86,6 +87,12 @@ def glossary(d):
     return dict(l.rstrip("\n").split("\t")[:2] for l in open(p, encoding="utf-8") if "\t" in l and not l.startswith("#"))
 
 
+def totals(db):
+    """단어별 전체 횟수 wt. wc 를 바꾼 트랜잭션 안에서 부른다 (화면마다 wc 33만 줄을 다시 합치지 않게)."""
+    db.execute("delete from wt")
+    db.execute("insert into wt select w,sum(n),count(*) from wc group by w")
+
+
 def refresh(root, dbp, log=print):
     """색인을 최신으로. 바뀐 작품 수를 돌려준다."""
     db = sqlite3.connect(dbp)
@@ -94,6 +101,8 @@ def refresh(root, dbp, log=print):
     if db.execute("select 1 from sqlite_master where name='lines'").fetchone() and "hg" not in [r[1] for r in db.execute("pragma table_info(lines)")]:
         db.execute("drop table lines")   # VER 도 올랐으니 아래에서 모두 다시 읽는다
     db.executescript(SCHEMA)
+    if not db.execute("select 1 from wt limit 1").fetchone():   # wt 가 없던 때의 색인
+        totals(db); db.commit()
     paths = find(root)
     old = {p: (i, s) for i, p, s in db.execute("select id,path,stamp from works")}
     gone = [old[p][0] for p in old if p not in paths]
@@ -114,6 +123,8 @@ def refresh(root, dbp, log=print):
             db.execute(f"delete from {t} where work=?", (i,))
     for i in gone:
         wipe(i); db.execute("delete from works where id=?", (i,))
+    if gone:
+        totals(db)
     for p, st in todo:
         d = os.path.join(root, p)
         zh, ko = subs.read_cues(os.path.join(d, "zh.srt")), subs.read_cues(os.path.join(d, "ko.srt"))
@@ -142,6 +153,7 @@ def refresh(root, dbp, log=print):
         db.executemany("insert into names values(?,?,?)", [(w, i, k) for w, k in glossary(d).items()])
         db.execute("update works set title=?,url=?,stamp=?,nlines=?,dur=?,made=? where id=?",
                    (meta.get("title") or p, meta.get("webpage_url") or "", st, len(rows), zh[-1][1] if zh else 0, made(d), i))
+        totals(db)
         db.commit()
         log(f"색인: {p} ({len(rows):,}줄)")
     db.commit(); db.close()

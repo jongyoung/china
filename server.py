@@ -2,7 +2,7 @@
 
 실행: ./study.sh              (http://127.0.0.1:8777, PORT·HOST 로 바꿈)
 """
-import html, json, os, re, threading, time, traceback
+import html, json, os, re, subprocess, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -56,13 +56,12 @@ def relit_once():
         ws = set(lit_todo)
         lit_todo.clear()
     known = store.known()
-    for r in store.q("select id,path from x.works order by made desc"):
-        t = store.text.get(r["id"], "")
-        if None in ws or any(w in t for w in ws):
-            try:
-                subs.apply_known(os.path.join(S.ROOT, r["path"]), known)
-            except Exception:
-                traceback.print_exc()
+    dirs = [os.path.join(S.ROOT, r["path"]) for r in store.q("select id,path from x.works order by made desc")
+            if None in ws or any(w in store.text.get(r["id"], "") for w in ws)]
+    if not dirs:
+        return
+    subprocess.run([sys.executable, os.path.join(HERE, "relit.py")], text=True, encoding="utf-8", check=True,
+                   input=json.dumps({"dirs": dirs, "known": sorted(known)}))
 
 
 def relit_loop():
