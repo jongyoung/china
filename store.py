@@ -4,6 +4,8 @@ import collections, datetime, glob, json, os, re, sqlite3, threading, time
 import corpus, dicts
 from corpus import HZ, subs
 
+hangul = subs.hangul   # ../scripts/hangul.py
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.environ.get("ZH_ROOT") or os.path.join(HERE, ".."))   # 자막 작품들이 있는 곳
 DATA = os.path.abspath(os.environ.get("ZH_DATA") or os.path.join(HERE, "data"))
@@ -257,15 +259,23 @@ class Store:
         e = self.entries(w)
         return (e[0]["en"].replace("/", "; "), "영어 사전") if e else ("", "")
 
-    def pinyin(self, w):
+    def pron(self, w):
+        """(한글 발음, 병음). 노트에 적힌 병음이 있으면 그것으로 (문맥을 보고 적은 것이라 더 맞다)."""
         r = self.one("select py from x.notes where w=? and py<>'' limit 1", w)
-        return r or subs.pinyin_line(w).replace(" ", "")
+        hg, py = hangul.from_pinyin(r, w) if r else ("", "")
+        return (hg, py) if hg else tuple(x.replace(" ", "") for x in hangul.say(w))
+
+    def ai_pron(self, kind, k):
+        """화면에 보일 AI 풀이: 글 속의 병음에 한글 발음을 붙인다 (저장된 것은 그대로)."""
+        a = self.ai_get(kind, k)
+        return a and {x: hangul.annotate(v, k) if x in ("ko", "note") and isinstance(v, str) else v for x, v in a.items()}
 
     def brief(self, w, known):
         """목록 한 줄에 필요한 것."""
         t, r, kr = self.sino(w, self.entries(w))
         m, src = self.meaning(w)
-        return dict(w=w, py=self.pinyin(w), trad=t, sino=r, kr=kr, ko=m, src=src, known=w in known, rank=self.rank.get(w), lv=self.level(w), **self.count(w))
+        hg, py = self.pron(w)
+        return dict(w=w, hg=hg, py=py, trad=t, sino=r, kr=kr, ko=m, src=src, known=w in known, rank=self.rank.get(w), lv=self.level(w), **self.count(w))
 
     # ---------- 목록 ----------
     def new_words(self, work, limit, offset, lv=0):
@@ -342,7 +352,8 @@ class Store:
         d["etype"] = {"pictophonetic": "형성자 (뜻 부분 + 소리 부분)", "ideographic": "회의자 (뜻을 모은 글자)", "pictographic": "상형자 (모양을 본뜬 글자)"}.get(e.get("type"), "")
         d["hint"] = e.get("hint", "")
         s = self.q("select sum(n) s,count(*) c from x.cc where c=?", c)[0]
-        d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), lv=self.char_level(c), ai=self.ai_get("char", c))
+        d.update(n=s["s"] or 0, works=s["c"], rank=self.crank.get(c), lv=self.char_level(c), ai=self.ai_pron("char", c))
+        d["prons"] = [hangul.from_pinyin(p, c) for p in d["pinyin"].split(", ") if p]
         # 드라마에 나온, 이 글자가 든 단어
         rows = self.q("select w,sum(n) s from x.wc where w like ? and length(w)>1 and (w in (select s from d.ce) or w in (select w from x.notes)) "
                       "group by w order by s desc limit 10", f"%{c}%")
@@ -361,7 +372,7 @@ class Store:
     def word(self, w, work=None, n=None):
         d = self.brief(w, self.known())
         d["en"] = [e["en"].replace("/", "; ") for e in self.entries(w)[:3]]
-        d["ai"] = self.ai_get("word", w)
+        d["ai"] = self.ai_pron("word", w)
         d["chars"] = []
         for c in dict.fromkeys(re.findall(HZ, w)):
             a = self.ai_get("char", c)

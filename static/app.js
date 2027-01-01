@@ -96,7 +96,7 @@ const aiBtn = (kind, k) => `<p><button data-ai="${kind}" data-key="${esc(k)}">�
 function wordHtml(d) {
   const ai = d.ai ? (d.ai.ko && d.src !== "AI" ? `<p>${esc(d.ai.ko)}</p>` : "") + (d.ai.note ? `<p class="sub">${esc(d.ai.note)}</p>` : "") : aiBtn("word", d.w);
   const ex = d.examples.map(x => `<li data-work="${x.work}" data-n="${x.n}">${zh(x.zh)}<br>${esc(x.ko)} <a class="t" href="/w/${x.work}?tab=script&n=${x.n}#n${x.n}">${esc(x.name)} ${x.t}</a></li>`).join("");
-  return `<section class="w" data-kw="${esc(d.w)}">${zh(d.w, d.w)} <span class="py">${esc(d.py)}</span> ${kbtn(d.known)}
+  return `<section class="w" data-kw="${esc(d.w)}">${zh(d.w, d.w)} <span class="hg">${esc(d.hg)}</span> <span class="py">${esc(d.py)}</span> ${kbtn(d.known)}
   ${level(d.lv)}
   <p><b>${esc(d.sino)}</b>${d.trad !== d.w ? ` <span class="sub">${esc(d.trad)}</span>` : ""}${badge(d)} — ${esc(d.ko)}${d.src && d.src !== "영어 사전" ? ` <span class="sub">(${esc(d.src)})</span>` : ""}</p>
   ${ai}<p class="sub">${d.chars.map(c => `${c.c} ${esc(c.ko)} (${c.lv})`).join(" + ")}</p>
@@ -110,7 +110,7 @@ function charHtml(d) {
   const n = d.nth, s = d.seen, kw = d.ai?.kw || [];
   const more = kw.length ? [] : d.kr_words.slice(0, 8);   // 사전에서 기계로 뽑은 목록은 풀이가 없을 때만
   const etym = [d.radical && `부수 ${esc(d.radical)}${d.radical_ko ? ` (${esc(d.radical_ko)})` : ""}`, `${d.strokes}획`, d.etype].filter(Boolean).join(" · ");
-  return `<section><span class="big" lang="zh-CN">${d.c}</span>${trad} <span class="py">${esc(d.pinyin)}</span>
+  return `<section><span class="big" lang="zh-CN">${d.c}</span>${trad} ${d.prons.map(([h, p]) => `<span class="hg">${esc(h)}</span> <span class="py">${esc(p)}</span>`).join(", ")}
   ${level(d.lv)}
   <p class="seen">이 글자를 찾아본 것은 <b>${s.times}번째</b>${s.prev ? ` (지난번 ${ago(s.prev)})` : ""}
   ${n ? `<br>이 작품에서 <b>${num(n.here)}번째</b> 등장 (모두 ${num(n.in_work)}번)${n.cum !== n.here ? `<br>봤음 표시한 작품까지 합쳐 <b>${num(n.cum)}번째</b> 만남` : ""}` : ""}
@@ -121,7 +121,7 @@ function charHtml(d) {
   <ul class="chips">${d.parts.map(p => `<li>${zh(p.c)} ${esc(p.ko)}${p.role ? ` <span class="sub">${p.role} 부분</span>` : ""}</li>`).join("")}</ul>
   <h3>한국어에서 쓰는 한자어</h3><ul>${kw.map(x => `<li><b>${esc(x[1])}</b> ${esc(x[0])} <span class="sub">${esc(x[2])}</span></li>`).join("")}</ul>
   <ul class="chips">${more.map(x => `<li>${esc(x.r)} <span class="sub">${esc(x.h)}</span></li>`).join("")}</ul>${kw.length || more.length ? "" : '<p class="sub">자주 쓰는 한자어가 없습니다.</p>'}
-  <h3>드라마에 나온 단어</h3><ul>${d.zh_words.map(w => `<li>${zh(w.w, w.w)} <b>${esc(w.sino)}</b>${badge(w)} ${esc(w.ko.slice(0, 60))} <span class="sub">${num(w.n)}번</span></li>`).join("")}</ul>
+  <h3>드라마에 나온 단어</h3><ul>${d.zh_words.map(w => `<li>${zh(w.w, w.w)} <span class="hg">${esc(w.hg)}</span> <b>${esc(w.sino)}</b>${badge(w)} ${esc(w.ko.slice(0, 60))} <span class="sub">${num(w.n)}번</span></li>`).join("")}</ul>
   ${d.en ? `<p class="sub">영어 뜻: ${esc(d.en)}</p>` : ""}</section>`;
 }
 let req = 0, last;

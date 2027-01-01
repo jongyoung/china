@@ -5,11 +5,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import subs
 
 HZ = r"[㐀-䶿一-鿿]"
-VER = "2"   # 색인 형식이 바뀌면 올린다
+VER = "3"   # 색인 형식이 바뀌면 올린다
 NOTE_FILES = ("study_notes.html", "study_notes.md", "어휘_문장구조.md")
 SCHEMA = """
 create table if not exists works(id integer primary key, path text unique, title text, url text, stamp text, nlines int, dur real, made real);
-create table if not exists lines(work int, n int, start real, zh text, py text, ko text, toks text, primary key(work,n));
+create table if not exists lines(work int, n int, start real, zh text, hg text, py text, ko text, toks text, primary key(work,n));
 create table if not exists wc(w text, work int, n int, first int, primary key(w,work)) without rowid;
 create table if not exists cc(c text, work int, n int, primary key(c,work)) without rowid;
 create table if not exists notes(w text, work int, py text, ko text, primary key(w,work)) without rowid;
@@ -91,6 +91,8 @@ def refresh(root, dbp, log=print):
     db = sqlite3.connect(dbp)
     if db.execute("select 1 from sqlite_master where name='works'").fetchone() and "made" not in [r[1] for r in db.execute("pragma table_info(works)")]:
         db.execute("alter table works add column made real")
+    if db.execute("select 1 from sqlite_master where name='lines'").fetchone() and "hg" not in [r[1] for r in db.execute("pragma table_info(lines)")]:
+        db.execute("drop table lines")   # VER 도 올랐으니 아래에서 모두 다시 읽는다
     db.executescript(SCHEMA)
     paths = find(root)
     old = {p: (i, s) for i, p, s in db.execute("select id,path,stamp from works")}
@@ -116,7 +118,7 @@ def refresh(root, dbp, log=print):
         d = os.path.join(root, p)
         zh, ko = subs.read_cues(os.path.join(d, "zh.srt")), subs.read_cues(os.path.join(d, "ko.srt"))
         pyp = os.path.join(d, "zh_pinyin.srt")
-        py = {round(s, 2): t.split("\n")[-1] for s, _, t in subs.read_cues(pyp)} if os.path.exists(pyp) else {}
+        py = {round(s, 2): subs.split_pron(t) for s, _, t in subs.read_cues(pyp)} if os.path.exists(pyp) else {}
         kt = {round(s, 2): t.replace("\n", " ") for s, _, t in ko}
         try:
             meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
@@ -132,8 +134,8 @@ def refresh(root, dbp, log=print):
                 if re.fullmatch(HZ + "+", w):
                     W[w] += 1; first.setdefault(w, n)
             C.update(re.findall(HZ, t))
-            rows.append((i, n, s, t, py.get(round(s, 2), ""), kt.get(round(s, 2), ""), "\t".join(toks)))
-        db.executemany("insert into lines values(?,?,?,?,?,?,?)", rows)
+            rows.append((i, n, s, t, *py.get(round(s, 2), ("", "")), kt.get(round(s, 2), ""), "\t".join(toks)))
+        db.executemany("insert into lines values(?,?,?,?,?,?,?,?)", rows)
         db.executemany("insert into wc values(?,?,?,?)", [(w, i, n, first[w]) for w, n in W.items()])
         db.executemany("insert into cc values(?,?,?)", [(c, i, n) for c, n in C.items()])
         db.executemany("insert into notes values(?,?,?,?)", [(w, i, a, b) for w, (a, b) in note_rows(d).items()])

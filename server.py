@@ -79,7 +79,7 @@ def day(t):
 
 def page(title, body, cls="", here=""):
     nav = "".join(f'<a href="{u}"{" class=on" if u == here else ""}>{t}</a>' for u, t in
-                  (("/", "작품"), ("/words", "모르는 단어"), ("/known", "아는 단어"), ("/history", "찾아본 글자")))
+                  (("/", "작품"), ("/words", "모르는 단어"), ("/known", "아는 단어"), ("/history", "찾아본 글자"), ("/pron", "발음 표기")))
     ver = int(max(os.stat(os.path.join(HERE, "static", f)).st_mtime for f in ("app.js", "app.css")))
     return f"""<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -101,12 +101,17 @@ def zh(text, toks=None):
     return f'<span class="zh" lang="zh-CN">{tok(text, toks)}</span>'
 
 
+def pron(r):
+    """한글 발음, 그 아래 병음."""
+    return (f'<div class="hg">{e(r["hg"])}</div>' if r["hg"] else "") + f'<div class="py">{e(r["py"])}</div>'
+
+
 def line(r, title=False):
     t = subs.s2ts(r["start"])[:8]
     label = (e(name(r["path"])) + " · " if title else "") + t
     return (f'<li id="n{r["n"]}" data-work="{r["work"]}" data-n="{r["n"]}">{zh(r["zh"], r["toks"])} '
             f'<a class="t" href="/w/{r["work"]}?tab=script&amp;n={r["n"]}#n{r["n"]}">{label}</a>'
-            f'<div class="py">{e(r["py"])}</div><div class="ko">{e(r["ko"])}</div></li>')
+            f'{pron(r)}<div class="ko">{e(r["ko"])}</div></li>')
 
 
 def level(v):
@@ -135,7 +140,7 @@ def word_table(words, work=None):
             sample = f'<div data-work="{x["work"]}" data-n="{x["n"]}">{zh(x["zh"], x["toks"])}</div><div class="ko">{e(x["ko"])}</div>'
         here = f'<td class="num">{store.here(w, work):,}</td>' if work else ""
         kr = '<span class="kr" title="한국어에서도 쓰는 한자어">韓</span>' if b["kr"] and len(w) > 1 else ""
-        out.append(f'<tr data-word="{e(w)}"{" class=known" if b["known"] else ""}><td>{zh(w, w)}<div class="py">{e(b["py"])}</div>{level(b["lv"])}</td>'
+        out.append(f'<tr data-word="{e(w)}"{" class=known" if b["known"] else ""}><td>{zh(w, w)}{pron(b)}{level(b["lv"])}</td>'
                    f'<td>{e(b["sino"])}{kr}<div class="sub">{e(b["trad"]) if b["trad"] != w else ""}</div></td>'
                    f'<td{" class=en" if b["src"] == "영어 사전" else ""}>{e(b["ko"])}</td>{here}'
                    f'<td class="num">{b["n"]:,}<div class="sub">{b["works"]}편</div></td><td class="ex">{sample}</td></tr>')
@@ -316,6 +321,12 @@ def search(q):
     return page(f"찾기 {s}", f'<h1>“{e(s)}” {total:,}줄</h1><ol class="script">{"".join(line(r, True) for r in rows)}</ol>' + pager(total, off, 50, q=s))
 
 
+def rules(q):
+    """한글 발음 표기 규칙 (정본은 상위 리포의 문서)."""
+    t = open(os.path.join(HERE, "..", "docs", "한글발음_표기규칙.md"), encoding="utf-8").read()
+    return page("발음 표기", '<div class="doc">' + re.search(r"<main>(.*)</main>", subs.notes_html(t, ""), re.S)[1] + "</div>", here="/pron")
+
+
 def num(q, k):
     v = q.get(k, "")
     return int(v) if re.fullmatch(r"[0-9]{1,9}", v) else 0
@@ -425,7 +436,7 @@ def post_explain(b):
     return got
 
 
-PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search}
+PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search, "/pron": rules}
 GETS = {"/api/char": api_char, "/api/word": api_word, "/api/video/check": api_video_check, "/api/video/jobs": api_video_jobs}
 POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain,
          "/api/video/delete": post_video_delete, "/api/video/fetch": post_video_fetch, "/api/video/play": post_video_play,

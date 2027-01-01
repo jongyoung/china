@@ -59,6 +59,24 @@ class T(unittest.TestCase):
         self.assertEqual(self.s.count("任务"), {"n": 4, "works": 2})
         self.assertEqual(self.s.count("任务失败"), {"n": 1, "works": 1})   # 한 단어로 안 끊기는 표현
 
+    def test_hangul(self):
+        w = self.ids["甲/시즌01"]
+        d = json.loads(self.call("/api/word?w=" + urllib.parse.quote("任务")))
+        self.assertEqual((d["hg"], d["py"]), ("r언ˋ우", "rènwu"))            # 노트의 병음에서
+        self.assertEqual(self.s.pron("谢谢"), ("씨에ˋ시에", "xièxie"))        # 노트에 없으면 한자에서
+        d = json.loads(self.call("/api/char?c=" + urllib.parse.quote("了")))
+        self.assertIn(["l어", "le"], d["prons"])
+        self.s.save_ai("word", "您好", {"ko": "안녕하세요", "note": "您(nín)은 높임말"}, "t")
+        self.assertEqual(self.s.ai_pron("word", "您好")["note"], "您(닌ˊ nín)은 높임말")
+        self.assertEqual(self.s.ai_get("word", "您好")["note"], "您(nín)은 높임말")   # 저장된 것은 그대로
+        self.assertIn('class="hg"', self.call("/pron"))
+        d = os.path.join(TMP, "甲/시즌01")
+        server.subs.cmd_pinyin(type("A", (), dict(zh=d + "/zh.srt", out=d + "/zh_pinyin.srt")))
+        self.s.refresh()
+        self.assertIn('<div class="hg">완ˊr청ˊ r언ˋ우</div><div class="py">wánchéng rènwu</div>', self.call(f"/w/{w}?tab=script"))
+        os.remove(d + "/zh_pinyin.srt")
+        self.s.refresh()
+
     def test_korean_readings(self):
         self.assertEqual(self.s.sino("任务"), ("任務", "임무", True))
         self.assertEqual(self.s.sino("连接")[1], "연접")                    # 두음법칙
