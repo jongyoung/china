@@ -65,7 +65,7 @@ class T(unittest.TestCase):
         self.assertEqual((d["hg"], d["py"]), ("r언ˋ우", "rènwu"))            # 노트의 병음에서
         self.assertEqual(self.s.pron("谢谢"), ("씨에ˋ시에", "xièxie"))        # 노트에 없으면 한자에서
         d = json.loads(self.call("/api/char?c=" + urllib.parse.quote("了")))
-        self.assertIn(["l어", "le"], d["prons"])
+        self.assertIn(["러", "le"], d["prons"])
         self.s.save_ai("word", "您好", {"ko": "안녕하세요", "note": "您(nín)은 높임말"}, "t")
         self.assertEqual(self.s.ai_pron("word", "您好")["note"], "您(닌ˊ nín)은 높임말")
         self.assertEqual(self.s.ai_get("word", "您好")["note"], "您(nín)은 높임말")   # 저장된 것은 그대로
