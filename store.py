@@ -15,6 +15,7 @@ create table if not exists seen(kind text, k text, ts real, work text, n int);
 create index if not exists seen_k on seen(kind,k);
 create table if not exists watched(work text primary key, ts real);
 create table if not exists video(work text primary key, url text, title text, dur real, size int, edited int, online text, ts real);
+create table if not exists adds(vid text primary key, url text, sid text, ts real);
 create table if not exists finder(work text primary key, sid text, mode text, ts real);
 create table if not exists ai(kind text, k text, body text, model text, ts real, primary key(kind,k));
 """

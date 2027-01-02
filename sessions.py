@@ -82,6 +82,15 @@ def run(*a, cwd=None):
     return r.returncode, re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + ("" if a[0] == "agents" else r.stderr)).strip()
 
 
+def spawn(*a, cwd):
+    """백그라운드 세션을 띄우고 그 id 를 돌려준다."""
+    code, out = run(*a, cwd=cwd)
+    m = re.search(r"backgrounded · ([0-9a-f]{8})", out)
+    if code or not m:
+        raise RuntimeError(out[-300:] or "세션을 띄우지 못했습니다")
+    return m[1]
+
+
 def release(sid):
     """켜져 있는 세션이면 쉬고 있을 때만 멈춘다. 안 멈추고 이으면 사본이 생긴다."""
     code, out = run("agents", "--json", "--all")
@@ -131,23 +140,24 @@ def launch(store, path, title):
             cmd, cwd = ["--bg", "--resume", s["sid"]], s["cwd"]     # 권한·모델은 그 세션에 저장된 것을 쓴다 (옵션을 주면 사본이 된다)
         else:
             cmd, cwd = ["--bg", "-n", f"{title} 다음 편 찾기"], HOMES[-1]
-        code, out = run(*cmd, prompt(path, url, big), cwd=cwd)
-        m = re.search(r"backgrounded · ([0-9a-f]{8})", out)
-        if code or not m:
-            raise RuntimeError(out[-300:] or "세션을 띄우지 못했습니다")
+        sid = spawn(*cmd, prompt(path, url, big), cwd=cwd)
         mode = "handover" if big else "resume" if s else "new"
-        store.run("insert or replace into finder values(?,?,?,?)", path, m[1], mode, time.time())
-    return {"id": m[1], "mode": mode, "tokens": s["tokens"] if s else 0}
+        store.run("insert or replace into finder values(?,?,?,?)", path, sid, mode, time.time())
+    return {"id": sid, "mode": mode, "tokens": s["tokens"] if s else 0}
 
 
 def attach(store, path):
-    """맥 터미널을 열어 그 세션에 붙는다."""
     r = store.q("select sid from finder where work=?", path)
-    if not r or not re.fullmatch(r"[0-9a-f]{8}", r[0]["sid"]):
+    return terminal(r[0]["sid"] if r else "")
+
+
+def terminal(sid):
+    """맥 터미널을 열어 그 세션에 붙는다."""
+    if not re.fullmatch(r"[0-9a-f]{8}", sid):
         raise ValueError("아직 연 세션이 없습니다")
     p = os.path.join(S.DATA, "attach.command")
     with open(p, "w", encoding="utf-8") as f:
-        f.write(f"#!/bin/bash\nexec '{claude()}' attach {r[0]['sid']}\n")
+        f.write(f"#!/bin/bash\nexec '{claude()}' attach {sid}\n")
     os.chmod(p, 0o755)
     subprocess.run(["open", p], check=True, timeout=20, env=env())
     return {}

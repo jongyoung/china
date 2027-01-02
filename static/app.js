@@ -236,6 +236,36 @@ async function videoJobs() {
 }
 videoJobs();
 
+// 링크로 새 작품 만들기
+let addTimer;
+async function addList() {
+  const ul = $("#adds");
+  clearTimeout(addTimer);
+  if (!ul) return;
+  const d = await api("/api/add/list").catch(() => null);
+  if (d) ul.innerHTML = d.map(x => `<li data-vid="${esc(x.vid)}"><span>${x.work ? `<a href="/w/${x.work}">${esc(x.name)}</a>` : `<a href="${esc(x.url)}" rel="noreferrer" target="_blank">${esc(x.name)}</a>`}</span>
+    <span class="${x.state === "stop" || x.state === "ask" ? "warn" : "sub"}">${esc(x.text)}</span> <button data-aopen>세션 열기</button></li>`).join("");
+  clearTimeout(addTimer);
+  if (!d || d.some(x => x.state === "run" || x.state === "ask")) addTimer = setTimeout(addList, 10000);
+}
+addList();
+$("#add")?.addEventListener("submit", async e => {
+  e.preventDefault();
+  const b = $("button", e.target), box = $("#links"), msg = $("[data-add] .vmsg");
+  if (!box.value.trim()) return box.focus();
+  b.disabled = true; msg.textContent = "Claude Code 세션을 여는 중…";
+  try {
+    const d = await api("/api/add/start", { text: box.value });
+    msg.innerHTML = [d.started && `${d.started}편을 시작했습니다.`,
+      d.have.length && `이미 있는 작품: ${d.have.map(x => x.work ? `<a href="/w/${x.work}">${esc(x.name)}</a>` : esc(x.name)).join(", ")}`,
+      d.busy.length && `이미 만드는 중: ${esc(d.busy.join(", "))}`,
+      d.bad.length && `<span class="warn">쓸 수 없는 링크: ${esc(d.bad.join(" "))}</span>`].filter(Boolean).map(x => `<p>${x}</p>`).join("");
+    box.value = "";
+    addList();
+  } catch (err) { msg.textContent = "안 됐습니다: " + err.message; }
+  b.disabled = false;
+});
+
 document.addEventListener("click", async e => {
   const t = e.target, i = t.closest(".zh i");
   if (i) {
@@ -281,6 +311,7 @@ document.addEventListener("click", async e => {
         handover: `작업했던 세션이 커서(${Math.round(d.tokens / 1000)}k) 새 세션으로 넘기는 중입니다. 새 세션 이름은 ‘세션 열기’에서 볼 수 있습니다.` }[d.mode];
       if (!$("[data-nattach]", box)) t.after(" ", frag("<button data-nattach>세션 열기</button>"));
     } else if (t.matches("[data-nattach]")) await api("/api/next/open", { path: t.closest("[data-next]").dataset.next });
+    else if (t.matches("[data-aopen]")) await api("/api/add/open", { vid: t.closest("[data-vid]").dataset.vid });
     else if (t.matches("[data-ai]")) {
       t.disabled = true; t.textContent = "만드는 중…";
       await api("/api/explain", { kind: t.dataset.ai, k: t.dataset.key });

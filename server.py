@@ -6,7 +6,7 @@ import html, json, os, re, subprocess, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import ai, sessions, store as S, video
+import adds, ai, sessions, store as S, video
 from corpus import HZ, subs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -214,6 +214,12 @@ def next_box(ws):
     return f'<div class="video" data-next="{e(w["path"])}"><button data-nfind>다음 편 찾기</button> {done}<div class="vmsg" role="status"></div></div>'
 
 
+ADD = ('<section class="box" data-add><form id="add"><label for="links"><b>링크로 새 작품 만들기</b></label>'
+       '<textarea id="links" rows="2" placeholder="유튜브·B站 영상 링크 (여러 개면 한 줄에 하나씩)" spellcheck="false"></textarea>'
+       '<button>자막 만들기</button> <span class="sub">Claude Code 가 뒤에서 만듭니다. 이 화면은 닫아도 됩니다.</span></form>'
+       '<div class="vmsg" role="status"></div><ul id="adds"></ul></section>')
+
+
 # ---------- 화면 ----------
 def home(q):
     store.refresh()
@@ -235,7 +241,7 @@ def home(q):
     total = sum(video.size(os.path.join(S.ROOT, w["path"])) for _, ws in gs for w in ws)
     return page("중국어 드라마 공부", f'<h1>작품 {len(gs)}개, {sum(len(ws) for _, ws in gs)}편</h1><p>아는 단어 <b>{len(store.known()):,}개</b>. 최근에 만든 작품이 위에 있습니다. '
                 f'<b>아는 비율</b>은 대사에서 아는 단어가 차지하는 몫이고, 높을수록 보기 쉽습니다.</p><p>영상 파일 <b>{gb(total)}</b>, 디스크 남은 공간 <b>{gb(video.free())}</b>. '
-                f'영상을 지워도 노트·어휘·대본과 아는 단어는 그대로입니다.</p>{seed_box()}{"".join(out)}', here="/")
+                f'영상을 지워도 노트·어휘·대본과 아는 단어는 그대로입니다.</p>{ADD}{seed_box()}{"".join(out)}', here="/")
 
 
 def notes_body(w, fname):
@@ -416,6 +422,26 @@ def post_next_open(b):
     return sessions.attach(store, str(b["path"]))
 
 
+def api_add_list(q):
+    out = adds.status(store)
+    if any(x["state"] == "done" and not store.one("select 1 from x.works where path=?", x["path"]) for x in out):
+        store.refresh()
+    for x in out:
+        x["work"] = store.one("select id from x.works where path=?", x["path"])
+        x["name"] = name(x["path"]) if x["path"] else x["vid"]
+    return out
+
+
+def post_add_start(b):
+    d = adds.start(store, str(b["text"]))
+    d["have"] = [{"name": name(x["path"]), "work": store.one("select id from x.works where path=?", x["path"])} for x in d["have"]]
+    return d
+
+
+def post_add_open(b):
+    return adds.attach(store, str(b["vid"]))
+
+
 def post_seed(b):
     for l in open(os.path.join(HERE, "..", "data", "hsk12.txt"), encoding="utf-8"):
         if l.strip() and not l.startswith("#"):
@@ -436,11 +462,13 @@ def post_explain(b):
 
 
 PAGES = {"/": home, "/words": words, "/known": known, "/history": history, "/search": search, "/pron": rules}
-GETS = {"/api/char": api_char, "/api/word": api_word, "/api/video/check": api_video_check, "/api/video/jobs": api_video_jobs}
+GETS = {"/api/char": api_char, "/api/word": api_word, "/api/video/check": api_video_check, "/api/video/jobs": api_video_jobs,
+        "/api/add/list": api_add_list}
 POSTS = {"/api/counts": post_counts, "/api/known": post_known, "/api/watched": post_watched, "/api/seed": post_seed, "/api/explain": post_explain,
          "/api/video/delete": post_video_delete, "/api/video/fetch": post_video_fetch, "/api/video/play": post_video_play,
-         "/api/next/find": post_next_find, "/api/next/open": post_next_open}
-LOCAL = ("/api/video/", "/api/next/")   # 파일을 지우거나 영상·세션을 여는 일은 이 맥에서만
+         "/api/next/find": post_next_find, "/api/next/open": post_next_open,
+         "/api/add/start": post_add_start, "/api/add/open": post_add_open}
+LOCAL = ("/api/video/", "/api/next/", "/api/add/")   # 파일을 지우거나 영상·세션을 여는 일은 이 맥에서만
 STATIC = {"/static/app.js": "text/javascript", "/static/app.css": "text/css"}
 
 
