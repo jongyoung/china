@@ -174,9 +174,10 @@ async function videoCheck(b, box, msg) {
     <p><button data-vdelete="${d.safe ? "" : "force"}">${d.safe ? "" : "그래도 "}지우기</button> <button data-vcancel>취소</button></p>`;
 }
 // 시리즈 전체 지우기: 편마다 확인해서 다시 받을 수 있는 것과 없는 것을 나눠 묻는다
-const vname = b => $("a[href^='/w/']", b.closest("li"))?.textContent || b.dataset.video;
+const vname = b => $("a[href^='/w/']:not(.th)", b.closest("li"))?.textContent || b.dataset.video;
 function deleted(box, d) {
   $$("[data-vcheck],[data-vplay]", box).forEach(x => x.remove());
+  $(".th", box.closest("li") || box)?.remove();
   $(".vmsg", box).textContent = `지웠습니다. ${gb(d.freed)} 확보, 남은 공간 ${gb(d.free)}.`;
 }
 async function seriesCheck(b, msg) {

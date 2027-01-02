@@ -1,11 +1,12 @@
 """실행: .venv/bin/python test_app.py   (임시 폴더에 작은 작품 두 편을 만들어 확인한다. 사전은 기존 data/dict.db·level.db 사용)"""
 import json, os, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
 os.environ["ZH_ROOT"], os.environ["ZH_DATA"] = TMP, os.path.join(TMP, "data")
 sys.path.insert(0, HERE)
-import adds, corpus, server, sessions, store as S, video  # noqa: E402
+import adds, corpus, server, sessions, store as S, thumb, video  # noqa: E402
 
 video.RETRY = (0.01, 0)
 
@@ -263,6 +264,33 @@ class T(unittest.TestCase):
             fails("/api/video/fetch", {"path": "乙"})                       # 이미 있다
         finally:
             video.online, video.probe, video.busy, video.command = old
+
+    def test_thumb(self):
+        path, got, m, have, shot = "甲/시즌02", [], {}, [], [b""]
+        url = "/thumb?" + urllib.parse.urlencode({"path": path})
+
+        def code(u):
+            with self.assertRaises(urllib.error.HTTPError) as c:
+                self.call(u)
+            return c.exception.code
+
+        def fetch(u):
+            got.append(u)
+            if len(got) < 3:
+                raise OSError("404")
+            return b"raw"
+        with mock.patch.multiple(thumb, fetch=fetch, shrink=lambda b: b"small", scene=lambda p: shot[0], RETRY=-1, has=lambda p: p in have), mock.patch.object(video, "meta", lambda d: m):
+            self.assertNotIn(url, self.call("/"))
+            self.assertEqual(code(url), 404)                               # 영상을 지운 편
+            self.assertEqual(code("/thumb?path=../x"), 400)
+            have.append(path)
+            self.assertIn(url, self.call("/"))
+            self.assertEqual(code(url), 404)                               # 주소도 없고 영상도 못 읽는다
+            shot[0] = b"scene"
+            self.assertEqual(self.call(url), "scene")
+            m.update(webpage_url="https://www.youtube.com/watch?v=abcdefghijk", thumbnail="http://x.test/a.webp")
+            self.assertEqual([self.call(url), self.call(url)], ["small"] * 2)
+            self.assertEqual(got, ["https://i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg", "https://x.test/a.webp", "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"])
 
     def test_video_play(self):
         d, calls, old = os.path.join(TMP, "甲/시즌01"), [], video.subprocess.run

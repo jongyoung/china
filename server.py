@@ -6,7 +6,7 @@ import html, json, os, re, subprocess, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import adds, ai, sessions, store as S, video
+import adds, ai, sessions, store as S, thumb, video
 from corpus import HZ, subs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -190,6 +190,13 @@ def video_box(w):
     return f'<div class="video" data-video="{e(w["path"])}">{a} {b}<div class="vmsg" role="status"></div></div>'
 
 
+def thumb_box(w):
+    """영상이 있는 편만. 옆에 같은 곳으로 가는 글자 링크가 있으므로 키보드·화면 낭독에서는 뺀다."""
+    if not thumb.has(w["path"]):
+        return ""
+    return f'<a class="th" href="/w/{w["id"]}" tabindex="-1" aria-hidden="true"><img src="/thumb?{e(urlencode({"path": w["path"]}))}" alt="" loading="lazy"></a>'
+
+
 def series_box(ws):
     """시즌이 여럿인 작품의 영상을 한 번에 지운다. 확인과 삭제는 화면이 편마다 부른다."""
     ns = [n for n in (video.size(os.path.join(S.ROOT, w["path"])) for w in ws) if n]
@@ -231,7 +238,7 @@ def home(q):
         days = sorted(day(w["made"]) for w in ws)
         made = days[0] + (f" ~ {days[-1]}" if days[-1] != days[0] else "")
         rows = "".join(
-            f'<li><a href="/w/{w["id"]}">{e(w["path"].partition("/")[2].replace("_", " ") or "보기")}</a><span class="sub">{day(w["made"])}</span>'
+            f'<li>{thumb_box(w)}<a href="/w/{w["id"]}">{e(w["path"].partition("/")[2].replace("_", " ") or "보기")}</a><span class="sub">{day(w["made"])}</span>'
             f'<span class="num">{w["nlines"]:,}줄</span><span class="num">아는 비율 {w["cover"]:.0%}<span class="bar"><i style="width:{w["cover"]:.0%}"></i></span></span>'
             f'<label><input type="checkbox" data-watched="{e(w["path"])}"{" checked" if w["watched"] else ""}> 봤음</label>{video_box(w)}</li>' for w in ws)
         head = e(t["ko"]) or zh(k.replace("_", " "))
@@ -475,12 +482,12 @@ STATIC = {"/static/app.js": "text/javascript", "/static/app.css": "text/css"}
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def out(self, code, body, ctype="text/html"):
+    def out(self, code, body, ctype="text/html", age=0):
         b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "max-age=31536000" if ctype in STATIC.values() else "no-store")
+        self.send_header("Cache-Control", f"max-age={age}" if age else "no-store")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(b)
@@ -520,7 +527,10 @@ class H(BaseHTTPRequestHandler):
             elif u.path in GETS:
                 self.js(200, GETS[u.path](q))
             elif u.path in STATIC:
-                self.out(200, open(HERE + u.path, "rb").read(), STATIC[u.path])
+                self.out(200, open(HERE + u.path, "rb").read(), STATIC[u.path], age=31536000)
+            elif u.path == "/thumb":
+                t = thumb.get(store, q["path"])
+                self.out(200 if t else 404, t[0] if t else "", "image/jpeg", age=86400 if t and t[1] else 0)
             else:
                 self.out(404, page("없음", "<h1>없는 화면입니다</h1>"))
         self.guard(go)
